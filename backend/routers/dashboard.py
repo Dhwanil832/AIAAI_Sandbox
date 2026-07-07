@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from database import get_db
 from core.dependencies import get_current_user
+from core.sandbox import get_sandbox_id, scope_filter
 from models.user import User
 from models.report import IncidentReport
 from collections import defaultdict
@@ -13,15 +14,18 @@ router = APIRouter()
 @router.get("/analytics")
 async def get_analytics(
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     """
-    Returns analytics data for the dashboard.
-    Admins see all reports. Regular users see only their own.
+    Returns analytics data for the dashboard, scoped to baseline + own sandbox.
+    Admins see all reports in scope. Regular users see only their own + baseline.
     """
-    query = db.query(IncidentReport)
-    if current_user.role != "admin":
-        query = query.filter(IncidentReport.user_id == current_user.id)
+    query = scope_filter(db.query(IncidentReport), IncidentReport, current_user, sandbox_id)
+    if current_user.role not in ("admin", "coder"):
+        query = query.filter(
+            (IncidentReport.user_id == current_user.id) | (IncidentReport.is_baseline == True)
+        )
 
     reports = query.all()
 

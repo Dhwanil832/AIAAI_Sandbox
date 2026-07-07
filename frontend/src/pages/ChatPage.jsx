@@ -493,7 +493,7 @@ export default function ChatPage() {
           >
             Dashboard
           </button>
-          {user?.role === 'admin' && (
+          {(user?.role === 'admin' || user?.role === 'coder') && (
             <button
               onClick={() => navigate('/admin')}
               className="w-full text-left px-3 py-2 rounded text-sm font-mono text-gray-400 hover:text-white hover:bg-gray-800 transition-colors"

@@ -37,3 +37,17 @@ def get_current_admin(current_user: User = Depends(get_current_user)) -> User:
             detail="Admin access required"
         )
     return current_user
+
+
+def get_current_admin_or_coder(current_user: User = Depends(get_current_user)) -> User:
+    """
+    Admin-gated endpoints that the coder role also needs access to (e.g.
+    uploading historical data) — coder uploads land in baseline instead of
+    a sandbox, but the endpoint itself is shared.
+    """
+    if current_user.role not in ("admin", "coder"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin access required"
+        )
+    return current_user

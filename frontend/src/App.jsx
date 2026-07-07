@@ -1,6 +1,8 @@
+import { useEffect } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { AuthProvider, useAuth } from './context/AuthContext'
 import { ThemeProvider } from './context/ThemeContext'
+import { sendCleanupBeacon } from './api/sandbox'
 import LoginPage from './pages/LoginPage'
 import ChatPage from './pages/ChatPage'
 import DashboardPage from './pages/DashboardPage'
@@ -18,11 +20,17 @@ const AdminRoute = ({ children }) => {
   const { user, loading } = useAuth()
   if (loading) return <div className="min-h-screen bg-gray-950 flex items-center justify-center text-white">Loading...</div>
   if (!user) return <Navigate to="/login" replace />
-  if (user.role !== 'admin') return <Navigate to="/dashboard" replace />
+  if (user.role !== 'admin' && user.role !== 'coder') return <Navigate to="/dashboard" replace />
   return children
 }
 
 export default function App() {
+  useEffect(() => {
+    const handlePageHide = () => sendCleanupBeacon()
+    window.addEventListener('pagehide', handlePageHide)
+    return () => window.removeEventListener('pagehide', handlePageHide)
+  }, [])
+
   return (
     <ThemeProvider>
       <AuthProvider>

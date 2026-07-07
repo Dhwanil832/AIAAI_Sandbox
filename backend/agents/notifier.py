@@ -14,7 +14,7 @@ from models.notification import Notification
 from models.user import User
 
 
-def notify_admins_on_submit(report_id: int, incident_type: str, location: str, db: Session) -> None:
+def notify_admins_on_submit(report_id: int, incident_type: str, location: str, db: Session, sandbox_id: str = None) -> None:
     """
     Notify all active admins when a new report is submitted.
     Called from routers/chat.py after db.commit().
@@ -34,6 +34,7 @@ def notify_admins_on_submit(report_id: int, incident_type: str, location: str, d
                 user_id=admin.id,
                 message=message,
                 report_id=report_id,
+                sandbox_id=sandbox_id,
             )
             db.add(notif)
 

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, DateTime, JSON, ForeignKey
+from sqlalchemy import Column, Integer, String, DateTime, JSON, ForeignKey, Boolean
 from sqlalchemy.orm import relationship
 import datetime as dt
 from database import Base
@@ -45,5 +45,10 @@ class HistoricalIncident(Base):
 
     # Timestamps
     created_at = Column(DateTime, default=dt.datetime.utcnow)
+
+    # Sandbox scoping — baseline rows (uploaded by the coder account) are visible
+    # to every sandbox; sandboxed rows are visible only within their own sandbox.
+    is_baseline = Column(Boolean, default=False, nullable=False)
+    sandbox_id = Column(String, nullable=True, index=True)
 
 

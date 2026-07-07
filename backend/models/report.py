@@ -49,6 +49,11 @@ class IncidentReport(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     last_modified_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
+    # Sandbox scoping — baseline rows (filed by the coder account) are visible to
+    # every sandbox; sandboxed rows are visible only within their own sandbox.
+    is_baseline = Column(Boolean, default=False, nullable=False)
+    sandbox_id = Column(String, nullable=True, index=True)
+
     # Relationships
     user = relationship("User", back_populates="reports")
     uploaded_files = relationship("UploadedFile", back_populates="report")

@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { getSandboxId } from './sandboxId'
 
 const client = axios.create({
   baseURL: '/api',
@@ -7,12 +8,13 @@ const client = axios.create({
   },
 })
 
-// Attach token to every request automatically
+// Attach token and sandbox id to every request automatically
 client.interceptors.request.use((config) => {
   const token = localStorage.getItem('token')
   if (token) {
     config.headers.Authorization = `Bearer ${token}`
   }
+  config.headers['X-Sandbox-Id'] = getSandboxId()
   return config
 })
 

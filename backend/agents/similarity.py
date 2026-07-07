@@ -2,6 +2,7 @@ from sqlalchemy.orm import Session
 from models.historical import HistoricalIncident
 from models.report import IncidentReport
 from core.qdrant import search_similar as qdrant_search_similar
+from core.sandbox import scope_filter
 import json
 
 
@@ -92,18 +93,17 @@ def _report_json_to_candidate(report_json: dict):
     return c
 
 
-def _scoring_fallback(new_report: dict, incident_type: str, db: Session) -> list:
+def _scoring_fallback(new_report: dict, incident_type: str, db: Session, current_user, sandbox_id: str) -> list:
     """
     Original scoring-based search.
     Used when Qdrant returns 0 results (e.g. index not yet populated).
     """
     results = []
 
-    historical_candidates = (
-        db.query(HistoricalIncident)
-        .filter(HistoricalIncident.incident_type == incident_type)
-        .all()
+    historical_query = db.query(HistoricalIncident).filter(
+        HistoricalIncident.incident_type == incident_type
     )
+    historical_candidates = scope_filter(historical_query, HistoricalIncident, current_user, sandbox_id).all()
 
     for candidate in historical_candidates:
         score = _score_candidate(new_report, candidate)
@@ -130,7 +130,8 @@ def _scoring_fallback(new_report: dict, incident_type: str, db: Session) -> list
                 "score": score
             })
 
-    all_submitted = db.query(IncidentReport).all()
+    submitted_query = db.query(IncidentReport)
+    all_submitted = scope_filter(submitted_query, IncidentReport, current_user, sandbox_id).all()
     for candidate in all_submitted:
         report_json = candidate.report_json
         if isinstance(report_json, str):
@@ -174,7 +175,7 @@ def _scoring_fallback(new_report: dict, incident_type: str, db: Session) -> list
 
 # ── Main entry point ──────────────────────────────────────────────────────────
 
-async def find_similar(new_report: dict, incident_type: str, db: Session) -> list:
+async def find_similar(new_report: dict, incident_type: str, db: Session, current_user=None, sandbox_id: str = None) -> list:
     """
     Find the top similar incidents for a new report.
 
@@ -186,6 +187,8 @@ async def find_similar(new_report: dict, incident_type: str, db: Session) -> lis
 
     The fallback ensures the system keeps working even before the
     Qdrant index has been populated with historical data.
+
+    Scoped to baseline + the caller's own sandbox (or baseline only for coder).
     """
 
     # ── 1. Try Qdrant ─────────────────────────────────────────────────────────
@@ -194,7 +197,9 @@ async def find_similar(new_report: dict, incident_type: str, db: Session) -> lis
         qdrant_results = await qdrant_search_similar(
             report=new_report,
             incident_type=incident_type,
-            top_k=MAX_RESULTS
+            top_k=MAX_RESULTS,
+            current_user=current_user,
+            sandbox_id=sandbox_id,
         )
     except Exception as e:
         print(f"[similarity] Qdrant search error: {e}")
@@ -205,6 +210,6 @@ async def find_similar(new_report: dict, incident_type: str, db: Session) -> lis
 
     # ── 2. Fall back to scoring ───────────────────────────────────────────────
     print(f"[similarity] Qdrant returned 0 — falling back to scoring search")
-    scoring_results = _scoring_fallback(new_report, incident_type, db)
+    scoring_results = _scoring_fallback(new_report, incident_type, db, current_user, sandbox_id)
     print(f"[similarity] scoring fallback: {len(scoring_results)} matches")
     return scoring_results

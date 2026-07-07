@@ -29,6 +29,20 @@ def ensure_collection_exists():
         print(f"[qdrant] collection exists: {settings.QDRANT_COLLECTION}")
 
 
+def delete_points(point_ids: list[int]) -> None:
+    """Delete points from Qdrant by id — used by sandbox wipe/purge."""
+    if not point_ids:
+        return
+    try:
+        client.delete(
+            collection_name=settings.QDRANT_COLLECTION,
+            points_selector=point_ids,
+        )
+        print(f"[qdrant] deleted {len(point_ids)} point(s)")
+    except Exception as e:
+        print(f"[qdrant] delete failed for {point_ids}: {e}")
+
+
 async def upsert_incident(
     point_id: int,
     report: dict,
@@ -40,6 +54,8 @@ async def upsert_incident(
     severity: str = "",
     location: str = "",
     datetime_str: str = "",
+    is_baseline: bool = False,
+    sandbox_id: str = None,
 ):
     """
     Embed a submitted report and upsert into Qdrant with full payload.
@@ -58,6 +74,8 @@ async def upsert_incident(
             "source_id": source_id,
             "source_file": source_file,
             "incident_type": incident_type,
+            "is_baseline": is_baseline,
+            "sandbox_id": sandbox_id,
             "datetime": datetime_str or basic.get("datetime", ""),
             "shift": basic.get("shift", ""),
             "location": location or basic.get("location", ""),
@@ -100,6 +118,8 @@ async def upsert_historical_incident(candidate) -> None:
             "source_id": candidate.source_id or "",
             "source_file": candidate.source_file or "",
             "incident_type": candidate.incident_type or "",
+            "is_baseline": bool(getattr(candidate, "is_baseline", False)),
+            "sandbox_id": candidate.sandbox_id,
             "datetime": candidate.datetime or "",
             "shift": candidate.shift or "",
             "location": candidate.location or "",
@@ -134,25 +154,40 @@ async def search_similar(
     report: dict,
     incident_type: str,
     top_k: int = 5,
+    current_user=None,
+    sandbox_id: str = None,
 ) -> list[dict]:
     """
     Embed the new report and find semantically similar incidents in Qdrant.
     Returns full payload for each match so cards and modals can display all details.
+
+    Scoped the same way as Postgres queries: coder sees baseline only, everyone
+    else sees baseline + their own sandbox.
     """
     try:
         vector = await embed_report(report, incident_type)
 
+        must_conditions = [
+            FieldCondition(key="incident_type", match=MatchValue(value=incident_type))
+        ]
+
+        if current_user is not None and current_user.role == "coder":
+            must_conditions.append(FieldCondition(key="is_baseline", match=MatchValue(value=True)))
+            scope_filter = Filter(must=must_conditions)
+        else:
+            scope_filter = Filter(
+                must=must_conditions,
+                should=[
+                    FieldCondition(key="is_baseline", match=MatchValue(value=True)),
+                    FieldCondition(key="sandbox_id", match=MatchValue(value=sandbox_id or "")),
+                ],
+                min_should=1,
+            )
+
         results = client.query_points(
             collection_name=settings.QDRANT_COLLECTION,
             query=vector,
-            query_filter=Filter(
-                must=[
-                    FieldCondition(
-                        key="incident_type",
-                        match=MatchValue(value=incident_type)
-                    )
-                ]
-            ),
+            query_filter=scope_filter,
             limit=top_k,
             with_payload=True,
         ).points

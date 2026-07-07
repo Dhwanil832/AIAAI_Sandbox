@@ -6,7 +6,7 @@ from database import get_db
 from models.user import User
 from schemas.user import UserUpdate, UserResetPassword, UserResponse, UserListResponse
 from core.auth import hash_password
-from core.dependencies import get_current_admin
+from core.dependencies import get_current_admin_or_coder
 from datetime import datetime
 
 router = APIRouter()
@@ -24,7 +24,7 @@ class UserCreate(BaseModel):
 def create_user(
     body: UserCreate,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin)
+    current_admin: User = Depends(get_current_admin_or_coder)
 ):
     """Admin only — create a new user."""
     if len(body.username.strip()) < 3:
@@ -62,7 +62,7 @@ def create_user(
 @router.get("/", response_model=UserListResponse)
 def list_users(
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin)
+    current_admin: User = Depends(get_current_admin_or_coder)
 ):
     """Admin only — list all users."""
     users = db.query(User).order_by(User.created_at.desc()).all()
@@ -73,7 +73,7 @@ def list_users(
 def get_user(
     user_id: int,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin)
+    current_admin: User = Depends(get_current_admin_or_coder)
 ):
     """Admin only — get a single user by ID."""
     user = db.query(User).filter(User.id == user_id).first()
@@ -87,12 +87,15 @@ def update_user(
     user_id: int,
     updates: UserUpdate,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin)
+    current_admin: User = Depends(get_current_admin_or_coder)
 ):
     """Admin only — update a user's email, job title, role, or active status."""
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+
+    if user.role == "coder":
+        raise HTTPException(status_code=403, detail="The coder account cannot be modified")
 
     if user.id == current_admin.id and updates.is_active is False:
         raise HTTPException(status_code=400, detail="You cannot deactivate your own account")
@@ -131,12 +134,15 @@ def reset_password(
     user_id: int,
     body: UserResetPassword,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin)
+    current_admin: User = Depends(get_current_admin_or_coder)
 ):
     """Admin only — reset a user's password."""
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+
+    if user.role == "coder":
+        raise HTTPException(status_code=403, detail="The coder account cannot be modified")
 
     if len(body.new_password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
@@ -152,12 +158,15 @@ def reset_password(
 def delete_user(
     user_id: int,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin)
+    current_admin: User = Depends(get_current_admin_or_coder)
 ):
     """Admin only — delete a user. Cannot delete your own account."""
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+
+    if user.role == "coder":
+        raise HTTPException(status_code=403, detail="The coder account cannot be deleted")
 
     if user.id == current_admin.id:
         raise HTTPException(status_code=400, detail="You cannot delete your own account")

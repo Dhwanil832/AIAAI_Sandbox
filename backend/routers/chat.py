@@ -33,6 +33,7 @@ from agents.notifier import notify_admins_on_submit
 from agents.vision_agent import analyze_image
 from agents.vision_reasoning import run_vision_reasoning_gate
 from core.qdrant import upsert_incident
+from core.sandbox import get_sandbox_id
 import json
 import copy
 import uuid
@@ -242,6 +243,7 @@ async def _handle_submit(
     db: Session,
     get_report_fn,
     background_tasks: BackgroundTasks,
+    sandbox_id: str,
     narrative: str = None
 ) -> ChatResponse:
     incident_type = session.get("incident_type", "")
@@ -264,7 +266,7 @@ async def _handle_submit(
 
     similar = []
     try:
-        similar = await find_similar(final_report, incident_type, db)
+        similar = await find_similar(final_report, incident_type, db, current_user=current_user, sandbox_id=sandbox_id)
     except Exception as e:
         print(f"[chat] similarity search failed: {e}")
 
@@ -273,6 +275,8 @@ async def _handle_submit(
         suggested_actions = get_corrective_action_suggestions(similar)
     except Exception as e:
         print(f"[chat] corrective actions failed: {e}")
+
+    is_coder = current_user.role == "coder"
 
     db_report = IncidentReport(
         user_id=current_user.id,
@@ -283,7 +287,9 @@ async def _handle_submit(
         flagged=is_flagged,
         flag_reason=flag_reason if is_flagged else None,
         similar_incidents=similar if similar else None,
-        created_at=datetime.utcnow()
+        created_at=datetime.utcnow(),
+        is_baseline=is_coder,
+        sandbox_id=None if is_coder else sandbox_id,
     )
     db.add(db_report)
     db.commit()
@@ -301,13 +307,16 @@ async def _handle_submit(
         severity=basic.get("severity", ""),
         location=basic.get("location", ""),
         datetime_str=basic.get("datetime", ""),
+        is_baseline=is_coder,
+        sandbox_id=None if is_coder else sandbox_id,
     )
 
     notify_admins_on_submit(
         report_id=db_report.id,
         incident_type=incident_type,
         location=basic.get("location", ""),
-        db=db
+        db=db,
+        sandbox_id=None if is_coder else sandbox_id,
     )
 
     # Fire vision reasoning gate as background task — fully decoupled from request
@@ -354,7 +363,8 @@ async def chat_message(
     request: ChatRequest,
     background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     session_id = request.session_id or str(uuid.uuid4())
 
@@ -391,7 +401,8 @@ async def chat_message(
         response = await _handle_submit(
             session_id, session, current_user, db,
             get_report_with_incident_type,
-            background_tasks
+            background_tasks,
+            sandbox_id
         )
         clear_session(session_id)
         return response
@@ -519,7 +530,8 @@ async def smart_chat_message(
     request: ChatRequest,
     background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     session_id = request.session_id or str(uuid.uuid4())
 
@@ -558,6 +570,7 @@ async def smart_chat_message(
             session_id, session, current_user, db,
             smart_get_report_with_incident_type,
             background_tasks,
+            sandbox_id,
             narrative=narrative
         )
         smart_clear_session(session_id)

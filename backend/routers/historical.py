@@ -2,8 +2,9 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from sqlalchemy.orm import Session
 from typing import Optional
 from database import get_db
-from core.dependencies import get_current_user, get_current_admin
+from core.dependencies import get_current_user, get_current_admin, get_current_admin_or_coder
 from core.qdrant import upsert_historical_incident
+from core.sandbox import get_sandbox_id, scope_filter
 from models.user import User
 from models.historical import HistoricalIncident
 import pandas as pd
@@ -176,13 +177,16 @@ def _parse_xls(file_bytes: bytes, incident_type: str, source_file: str) -> tuple
 async def upload_historical(
     file: UploadFile = File(...),
     incident_type: str = Form(...),
-    current_user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db)
+    current_user: User = Depends(get_current_admin_or_coder),
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     """
-    Admin only — upload an XLS/XLSX file of historical incidents.
-    Blocks re-upload of the same filename.
-    Deduplicates by source_id for rows where Incident ID is available.
+    Admin/coder only — upload an XLS/XLSX file of historical incidents.
+    Coder uploads land in baseline (visible to every sandbox); admin uploads
+    are scoped to their own sandbox.
+    Blocks re-upload of the same filename within the same scope.
+    Deduplicates by source_id for rows where Incident ID is available, within scope.
     After saving to PostgreSQL, indexes each new record into Qdrant.
     """
     if incident_type not in INCIDENT_TYPE_MAP:
@@ -195,6 +199,8 @@ async def upload_historical(
     if not file.filename.lower().endswith(allowed_extensions):
         raise HTTPException(status_code=400, detail="File must be .xls or .xlsx")
 
+    is_coder = current_user.role == "coder"
+
     file_bytes = await file.read()
 
     try:
@@ -202,11 +208,12 @@ async def upload_historical(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    # Block re-upload of the same filename for the same incident type
-    existing_file = db.query(HistoricalIncident).filter(
+    # Block re-upload of the same filename for the same incident type, within scope
+    existing_file_query = db.query(HistoricalIncident).filter(
         HistoricalIncident.incident_type == incident_type,
         HistoricalIncident.source_file == file.filename
-    ).first()
+    )
+    existing_file = scope_filter(existing_file_query, HistoricalIncident, current_user, sandbox_id).first()
 
     if existing_file:
         raise HTTPException(
@@ -214,15 +221,14 @@ async def upload_historical(
             detail=f"File '{file.filename}' has already been uploaded for {incident_type}. Delete existing records first if you want to re-upload."
         )
 
-    # Deduplicate by source_id for rows where Incident ID is available
+    # Deduplicate by source_id for rows where Incident ID is available, within scope
+    existing_ids_query = db.query(HistoricalIncident.source_id).filter(
+        HistoricalIncident.incident_type == incident_type,
+        HistoricalIncident.source_id.isnot(None)
+    )
     existing_ids = set(
         r.source_id for r in
-        db.query(HistoricalIncident.source_id)
-        .filter(
-            HistoricalIncident.incident_type == incident_type,
-            HistoricalIncident.source_id.isnot(None)
-        )
-        .all()
+        scope_filter(existing_ids_query, HistoricalIncident, current_user, sandbox_id).all()
     )
 
     imported = 0
@@ -233,6 +239,8 @@ async def upload_historical(
         if source_id and source_id in existing_ids:
             skipped += 1
             continue
+        record.is_baseline = is_coder
+        record.sandbox_id = None if is_coder else sandbox_id
         db.add(record)
         new_records.append(record)
         imported += 1
@@ -276,11 +284,13 @@ async def list_historical(
     incident_type: Optional[str] = None,
     skip: int = 0,
     limit: int = 50,
-    current_user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db)
+    current_user: User = Depends(get_current_admin_or_coder),
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
-    """Admin only — list historical incidents with optional type filter."""
+    """Admin/coder only — list historical incidents with optional type filter, scoped to baseline + own sandbox."""
     query = db.query(HistoricalIncident)
+    query = scope_filter(query, HistoricalIncident, current_user, sandbox_id)
 
     if incident_type:
         query = query.filter(HistoricalIncident.incident_type == incident_type)
@@ -296,19 +306,24 @@ async def list_historical(
 
 @router.get("/stats")
 async def historical_stats(
-    current_user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db)
+    current_user: User = Depends(get_current_admin_or_coder),
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
-    """Admin only — counts by incident type."""
-    total = db.query(HistoricalIncident).count()
-    personal = db.query(HistoricalIncident).filter(
-        HistoricalIncident.incident_type == "Personal Injuries"
+    """Admin/coder only — counts by incident type, scoped to baseline + own sandbox."""
+    base_query = scope_filter(db.query(HistoricalIncident), HistoricalIncident, current_user, sandbox_id)
+    total = base_query.count()
+    personal = scope_filter(
+        db.query(HistoricalIncident).filter(HistoricalIncident.incident_type == "Personal Injuries"),
+        HistoricalIncident, current_user, sandbox_id
     ).count()
-    near_miss = db.query(HistoricalIncident).filter(
-        HistoricalIncident.incident_type == "Near Miss"
+    near_miss = scope_filter(
+        db.query(HistoricalIncident).filter(HistoricalIncident.incident_type == "Near Miss"),
+        HistoricalIncident, current_user, sandbox_id
     ).count()
-    equipment = db.query(HistoricalIncident).filter(
-        HistoricalIncident.incident_type == "Equipment Damage"
+    equipment = scope_filter(
+        db.query(HistoricalIncident).filter(HistoricalIncident.incident_type == "Equipment Damage"),
+        HistoricalIncident, current_user, sandbox_id
     ).count()
 
     return {

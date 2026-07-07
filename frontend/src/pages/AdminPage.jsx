@@ -438,6 +438,9 @@ export default function AdminPage() {
                           </span>
                         </td>
                         <td className="px-4 py-3">
+                          {u.role === 'coder' ? (
+                            <span className="text-gray-600 italic">Protected — baseline editor</span>
+                          ) : (
                           <div className="flex items-center gap-3">
                             <button
                               onClick={() => { setEditingUser(u); setEditFields({ email: u.email || '', job_title: u.job_title || '', role: u.role }) }}
@@ -466,6 +469,7 @@ export default function AdminPage() {
                               </button>
                             )}
                           </div>
+                          )}
                         </td>
                       </tr>
                     ))}

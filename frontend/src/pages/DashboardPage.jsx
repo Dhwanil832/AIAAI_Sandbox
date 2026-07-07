@@ -10,6 +10,7 @@ import {
   submitWitnessAccount,
 } from '../api/reports'
 import client from '../api/client'
+import { resetSandbox } from '../api/sandbox'
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip,
   ResponsiveContainer, Cell
@@ -278,6 +279,25 @@ export default function DashboardPage() {
   const PAGE_SIZE = 10
   const [page, setPage] = useState(1)
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [resetting, setResetting] = useState(false)
+  const [resetMsg, setResetMsg] = useState(null)
+
+  const handleResetSandbox = async () => {
+    if (resetting) return
+    if (!window.confirm('Reset your sandbox? This permanently deletes every report and historical upload you added in this session. This cannot be undone.')) return
+    setResetting(true)
+    setResetMsg(null)
+    try {
+      await resetSandbox()
+      setResetMsg('Sandbox reset')
+      window.location.reload()
+    } catch (e) {
+      setResetMsg('Reset failed')
+      setTimeout(() => setResetMsg(null), 3000)
+    } finally {
+      setResetting(false)
+    }
+  }
 
   useEffect(() => {
     setPage(1)
@@ -290,7 +310,7 @@ export default function DashboardPage() {
   useEffect(() => {
     fetchUnfinished()
     fetchWitnessData()
-    if (user?.role === 'admin') fetchAnalytics()
+    if (user?.role === 'admin' || user?.role === 'coder') fetchAnalytics()
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const fetchReports = async () => {
@@ -448,7 +468,7 @@ export default function DashboardPage() {
           >
             Dashboard
           </button>
-          {user?.role === 'admin' && (
+          {(user?.role === 'admin' || user?.role === 'coder') && (
             <button
               onClick={() => navigate('/admin')}
               className="w-full text-left px-3 py-2 rounded text-sm font-mono text-gray-400 hover:text-white hover:bg-gray-800 transition-colors"
@@ -483,18 +503,35 @@ export default function DashboardPage() {
           >
             ☰
           </button>
-          <div>
-          <h1 className="text-white font-semibold text-lg">Reports Dashboard</h1>
-          <p className="text-gray-500 text-xs font-mono mt-0.5">
-            {user?.role === 'admin' ? 'All submitted reports' : 'Your submitted reports'}
-          </p>
+          <div className="flex-1">
+            <h1 className="text-white font-semibold text-lg">Reports Dashboard</h1>
+            <p className="text-gray-500 text-xs font-mono mt-0.5">
+              {(user?.role === 'admin' || user?.role === 'coder') ? 'All submitted reports' : 'Your submitted reports'}
+            </p>
           </div>
+          {user?.role !== 'coder' && (
+            <div className="flex items-center gap-2 shrink-0">
+              {resetMsg && (
+                <span className={`text-xs font-mono ${resetMsg === 'Sandbox reset' ? 'text-green-400' : 'text-red-400'}`}>
+                  {resetMsg}
+                </span>
+              )}
+              <button
+                onClick={handleResetSandbox}
+                disabled={resetting}
+                title="Wipe everything you've added in this session"
+                className="text-red-400 hover:text-red-300 border border-red-900 hover:border-red-700 text-xs font-mono px-3 py-1.5 rounded transition-colors disabled:opacity-50"
+              >
+                {resetting ? 'Resetting...' : 'Reset My Sandbox'}
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto px-4 md:px-8 py-6 space-y-8">
 
-          {/* ── Admin only: Overview + Analytics — UNCHANGED ── */}
-          {user?.role === 'admin' && (
+          {/* ── Admin + coder: Overview + Analytics ── */}
+          {(user?.role === 'admin' || user?.role === 'coder') && (
             <>
               <div>
                 <SectionTitle title="Overview" />

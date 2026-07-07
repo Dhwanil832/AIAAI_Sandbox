@@ -1,3 +1,4 @@
+import asyncio
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
@@ -5,13 +6,53 @@ from fastapi.security import HTTPBearer
 from core.ollama import check_ollama_connection
 from core.qdrant import ensure_collection_exists
 from core.minio import ensure_bucket_exists
-from routers import auth, chat, reports, unfinished, uploads, dashboard, historical, users, notifications, transcribe, vision
+from core.auth import hash_password
+from core.sandbox import purge_idle_sandboxes, PURGE_INTERVAL_SECONDS
+from database import SessionLocal
+from models.user import User
+from routers import auth, chat, reports, unfinished, uploads, dashboard, historical, users, notifications, transcribe, vision, sandbox
 
 security = HTTPBearer()
+
+
+def _seed_coder_account():
+    """
+    Seeds the fixed 'Code' / 'Code' coder account if it doesn't exist yet.
+    This is the only baseline-editor account, and it can never be created
+    through any UI flow — only by this startup seed.
+    """
+    db = SessionLocal()
+    try:
+        existing = db.query(User).filter(User.username == "Code").first()
+        if existing:
+            return
+        coder = User(
+            username="Code",
+            hashed_password=hash_password("Code"),
+            role="coder",
+            job_title="Baseline Editor",
+        )
+        db.add(coder)
+        db.commit()
+        print("[startup] seeded coder account (Code/Code)")
+    finally:
+        db.close()
+
+
+async def _idle_purge_loop():
+    while True:
+        await asyncio.sleep(PURGE_INTERVAL_SECONDS)
+        try:
+            await purge_idle_sandboxes()
+        except Exception as e:
+            print(f"[sandbox] purge loop error: {e}")
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     print("Starting up...")
+
+    _seed_coder_account()
 
     # Check Ollama
     ollama_ok = await check_ollama_connection()
@@ -34,7 +75,11 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"WARNING: Cannot reach MinIO: {e}")
 
+    purge_task = asyncio.create_task(_idle_purge_loop())
+
     yield
+
+    purge_task.cancel()
     print("Shutting down...")
 
 app = FastAPI(title="Safety Chatbot API", lifespan=lifespan)
@@ -58,6 +103,7 @@ app.include_router(users.router, prefix="/users", tags=["users"])
 app.include_router(notifications.router, prefix="/notifications", tags=["notifications"])
 app.include_router(transcribe.router, prefix="/transcribe", tags=["transcribe"])
 app.include_router(vision.router, prefix="/vision", tags=["vision"])
+app.include_router(sandbox.router, prefix="/sandbox", tags=["sandbox"])
 
 @app.get("/")
 async def root():

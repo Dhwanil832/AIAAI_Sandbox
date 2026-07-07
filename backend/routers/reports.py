@@ -4,7 +4,8 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from typing import Optional
 from database import get_db
-from core.dependencies import get_current_user, get_current_admin
+from core.dependencies import get_current_user, get_current_admin, get_current_admin_or_coder
+from core.sandbox import get_sandbox_id, scope_filter, is_in_scope
 from models.user import User
 from models.report import IncidentReport
 from models.vision import VisionThread
@@ -49,13 +50,17 @@ async def list_reports(
     status: Optional[str] = None,
     search: Optional[str] = None,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
-    """List reports. Admins see all, regular users see only their own."""
+    """List reports. Admins see all in scope, regular users see only their own — always within baseline + own sandbox."""
     query = db.query(IncidentReport)
+    query = scope_filter(query, IncidentReport, current_user, sandbox_id)
 
-    if current_user.role != "admin":
-        query = query.filter(IncidentReport.user_id == current_user.id)
+    if current_user.role not in ("admin", "coder"):
+        query = query.filter(
+            (IncidentReport.user_id == current_user.id) | (IncidentReport.is_baseline == True)
+        )
 
     if flagged is not None:
         query = query.filter(IncidentReport.flagged == flagged)
@@ -115,13 +120,14 @@ async def list_reports(
 async def list_flagged_reports(
     skip: int = 0,
     limit: int = 20,
-    current_user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db)
+    current_user: User = Depends(get_current_admin_or_coder),
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
-    """Admin only — list all flagged reports."""
+    """Admin/coder only — list all flagged reports in scope."""
+    query = db.query(IncidentReport).filter(IncidentReport.flagged == True)
     reports = (
-        db.query(IncidentReport)
-        .filter(IncidentReport.flagged == True)
+        scope_filter(query, IncidentReport, current_user, sandbox_id)
         .order_by(IncidentReport.created_at.desc())
         .offset(skip)
         .limit(limit)
@@ -133,15 +139,15 @@ async def list_flagged_reports(
 @router.get("/witness-pending")
 async def list_pending_witness_requests(
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     """
     Returns all reports where the current user has a pending witness nomination.
     Used by DashboardPage to show the Pending Witness Requests section.
     """
-    all_reports = db.query(IncidentReport).filter(
-        IncidentReport.witness_nominations != None
-    ).all()
+    query = db.query(IncidentReport).filter(IncidentReport.witness_nominations != None)
+    all_reports = scope_filter(query, IncidentReport, current_user, sandbox_id).all()
 
     pending = []
     for report in all_reports:
@@ -166,15 +172,15 @@ async def list_pending_witness_requests(
 @router.get("/witness-submissions")
 async def list_witness_submissions(
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     """
     Returns all reports where the current user has submitted a witness account.
     Used by DashboardPage to show the Witness Submissions section.
     """
-    all_reports = db.query(IncidentReport).filter(
-        IncidentReport.witness_nominations != None
-    ).all()
+    query = db.query(IncidentReport).filter(IncidentReport.witness_nominations != None)
+    all_reports = scope_filter(query, IncidentReport, current_user, sandbox_id).all()
 
     submissions = []
     for report in all_reports:
@@ -207,16 +213,17 @@ async def export_reports(
     incident_type: Optional[str] = None,
     location: Optional[str] = None,
     flagged: Optional[bool] = None,
-    current_user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db)
+    current_user: User = Depends(get_current_admin_or_coder),
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     """
-    Admin only — export all reports matching filters as JSON or CSV.
+    Admin/coder only — export all reports matching filters as JSON or CSV, scoped to baseline + own sandbox.
 
     date_range options: 30d, 3m, 6m, 1y, all (default: all)
     format options: json, csv (default: json)
     """
-    query = db.query(IncidentReport)
+    query = scope_filter(db.query(IncidentReport), IncidentReport, current_user, sandbox_id)
 
     # Date range filter
     if date_range and date_range != "all":
@@ -359,15 +366,16 @@ async def export_reports(
 async def get_report(
     report_id: int,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     """Get a single report by ID."""
     report = db.query(IncidentReport).filter(IncidentReport.id == report_id).first()
 
-    if not report:
+    if not report or not is_in_scope(report, current_user, sandbox_id):
         raise HTTPException(status_code=404, detail="Report not found")
 
-    if current_user.role != "admin" and report.user_id != current_user.id:
+    if current_user.role not in ("admin", "coder") and report.user_id != current_user.id and not report.is_baseline:
         raise HTTPException(status_code=403, detail="Access denied")
 
     return serialize_report(report, include_context=True)
@@ -377,7 +385,8 @@ async def get_report(
 async def get_witness_view(
     report_id: int,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     """
     Returns only what a nominated witness is allowed to see:
@@ -388,7 +397,7 @@ async def get_witness_view(
     Blocked if the user is not a nominated witness for this report.
     """
     report = db.query(IncidentReport).filter(IncidentReport.id == report_id).first()
-    if not report:
+    if not report or not is_in_scope(report, current_user, sandbox_id):
         raise HTTPException(status_code=404, detail="Report not found")
 
     nominations = report.witness_nominations or []
@@ -442,13 +451,14 @@ async def get_witness_view(
 @router.patch("/{report_id}/flag")
 async def toggle_flag(
     report_id: int,
-    current_user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db)
+    current_user: User = Depends(get_current_admin_or_coder),
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
-    """Admin only — manually flag or unflag a report."""
+    """Admin/coder only — manually flag or unflag a report in scope."""
     report = db.query(IncidentReport).filter(IncidentReport.id == report_id).first()
 
-    if not report:
+    if not report or not is_in_scope(report, current_user, sandbox_id):
         raise HTTPException(status_code=404, detail="Report not found")
 
     report.flagged = not report.flagged
@@ -464,11 +474,12 @@ async def toggle_flag(
 async def review_report(
     report_id: int,
     request: ReviewRequest,
-    current_user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db)
+    current_user: User = Depends(get_current_admin_or_coder),
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     """
-    Admin only — update report review status.
+    Admin/coder only — update report review status, scoped to baseline + own sandbox.
     Valid statuses: submitted, under_review, approved, needs_more_info, closed
     """
     if request.status not in VALID_STATUSES:
@@ -479,7 +490,7 @@ async def review_report(
 
     report = db.query(IncidentReport).filter(IncidentReport.id == report_id).first()
 
-    if not report:
+    if not report or not is_in_scope(report, current_user, sandbox_id):
         raise HTTPException(status_code=404, detail="Report not found")
 
     report.status = request.status
@@ -508,13 +519,14 @@ async def review_report(
 async def edit_report(
     report_id: int,
     updates: dict,
-    current_user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db)
+    current_user: User = Depends(get_current_admin_or_coder),
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
-    """Admin only — edit a report's JSON fields."""
+    """Admin/coder only — edit a report's JSON fields, scoped to baseline + own sandbox."""
     report = db.query(IncidentReport).filter(IncidentReport.id == report_id).first()
 
-    if not report:
+    if not report or not is_in_scope(report, current_user, sandbox_id):
         raise HTTPException(status_code=404, detail="Report not found")
 
     current = report.report_json if isinstance(report.report_json, dict) else json.loads(report.report_json)
@@ -536,13 +548,14 @@ async def edit_report(
 @router.delete("/{report_id}")
 async def delete_report(
     report_id: int,
-    current_user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db)
+    current_user: User = Depends(get_current_admin_or_coder),
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
-    """Admin only — delete a report."""
+    """Admin/coder only — delete a report in scope."""
     report = db.query(IncidentReport).filter(IncidentReport.id == report_id).first()
 
-    if not report:
+    if not report or not is_in_scope(report, current_user, sandbox_id):
         raise HTTPException(status_code=404, detail="Report not found")
 
     db.delete(report)
@@ -560,18 +573,19 @@ async def nominate_witness(
     report_id: int,
     request: NominateWitnessRequest,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     """
     Nominate a user as a witness to this report.
     Allowed for: the original reporter or any admin.
     """
     report = db.query(IncidentReport).filter(IncidentReport.id == report_id).first()
-    if not report:
+    if not report or not is_in_scope(report, current_user, sandbox_id):
         raise HTTPException(status_code=404, detail="Report not found")
 
-    # Only reporter or admin can nominate
-    if current_user.role != "admin" and report.user_id != current_user.id:
+    # Only reporter or admin/coder can nominate
+    if current_user.role not in ("admin", "coder") and report.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
 
     # Validate the nominated username exists
@@ -627,7 +641,8 @@ async def submit_witness_account(
     report_id: int,
     request: WitnessAccountRequest,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     """
     Submit a witness account for a report.
@@ -636,7 +651,7 @@ async def submit_witness_account(
     auto-regenerates the AI summary.
     """
     report = db.query(IncidentReport).filter(IncidentReport.id == report_id).first()
-    if not report:
+    if not report or not is_in_scope(report, current_user, sandbox_id):
         raise HTTPException(status_code=404, detail="Report not found")
 
     nominations = report.witness_nominations or []
@@ -699,15 +714,16 @@ async def submit_witness_account(
 @router.post("/{report_id}/regenerate-summary")
 async def regenerate_summary(
     report_id: int,
-    current_user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db)
+    current_user: User = Depends(get_current_admin_or_coder),
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     """
-    Admin only — manually regenerate the AI incident summary.
+    Admin/coder only — manually regenerate the AI incident summary.
     Reads all available accounts from context_document and calls the witness agent.
     """
     report = db.query(IncidentReport).filter(IncidentReport.id == report_id).first()
-    if not report:
+    if not report or not is_in_scope(report, current_user, sandbox_id):
         raise HTTPException(status_code=404, detail="Report not found")
 
     ctx = report.context_document or {}
@@ -733,16 +749,17 @@ async def regenerate_summary(
 @router.post("/{report_id}/generate-briefing")
 async def generate_briefing(
     report_id: int,
-    current_user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db)
+    current_user: User = Depends(get_current_admin_or_coder),
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     """
-    Admin only — generate a shift-ready safety briefing from the full context document.
+    Admin/coder only — generate a shift-ready safety briefing from the full context document.
     Written for a supervisor to deliver verbally to workers before the next shift.
     Stored in context_document.safety_briefing so it persists between sessions.
     """
     report = db.query(IncidentReport).filter(IncidentReport.id == report_id).first()
-    if not report:
+    if not report or not is_in_scope(report, current_user, sandbox_id):
         raise HTTPException(status_code=404, detail="Report not found")
 
     ctx = report.context_document or {}

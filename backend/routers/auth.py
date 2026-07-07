@@ -33,6 +33,12 @@ def register_user(
                 detail="Email already exists"
             )
 
+    if user_data.role not in ("user", "admin"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Role must be 'user' or 'admin' — the coder account cannot be created here"
+        )
+
     new_user = User(
         username=user_data.username,
         email=user_data.email,
