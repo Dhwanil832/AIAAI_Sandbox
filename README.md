@@ -12,6 +12,8 @@ AI-AAI is a fully on-premise, conversational AI system for workplace safety inci
 
 ## Table of Contents
 
+- [How It Works — Baseline & Sandbox](#how-it-works--baseline--sandbox) — **read this first**
+
 1. [Install Required Software](#1-install-required-software)
 2. [Set Up External Services](#2-set-up-external-services)
 3. [Clone the Repository](#3-clone-the-Repository)
@@ -21,6 +23,43 @@ AI-AAI is a fully on-premise, conversational AI system for workplace safety inci
 7. [First-Time App Setup](#7-first-time-app-setup)
 8. [Service Port Reference](#8-service-port-reference)
 9. [Troubleshooting](#9-troubleshooting)
+10. [Sharing Your Instance (Optional)](#10-sharing-your-instance-optional)
+
+---
+
+## How It Works — Baseline & Sandbox
+
+Before setting anything up, understand the data model — it explains the two kinds of login you'll use.
+
+This app is a **shared instance**: several people can use the same running copy at once without overwriting each other's data. That's what the "sandbox" system does. There are two kinds of data:
+
+- **Baseline data** — the permanent, shared dataset that *everyone* sees. Think of it as the reference set of reports and historical incidents the app is seeded with. Only the special **coder account** (below) can add to or edit the baseline.
+- **Sandbox data** — temporary, per-visitor scratch space. When a normal **user** or **admin** creates a report or uploads data, it lands in *their own sandbox*, layered on top of the baseline. Other visitors never see it.
+
+**Each browser session gets its own sandbox.** The frontend generates a fresh sandbox ID on every full page load and sends it with each request; the backend uses it to keep each visitor's data separate.
+
+**Sandbox data is disposable.** It is wiped automatically when:
+- the user clicks **"Reset My Sandbox"** on the dashboard,
+- the browser tab is closed, or
+- the sandbox sits **idle for 2 hours** (a background purge job).
+
+Baseline data is **never** removed by any of these — it's permanent.
+
+### The Coder Account (Baseline Editor)
+
+There is one special account, **seeded automatically the first time the backend starts** — you do not create it:
+
+| Field | Value |
+|---|---|
+| Username | `Code` |
+| Password | `Code` |
+| Role | `coder` |
+
+Anything the coder account creates or uploads goes into the **baseline** (permanent, visible to everyone) instead of a throwaway sandbox. Use it to curate the shared reference dataset — analytics, historical uploads, and user management are all available to it.
+
+This account is **locked down**: it cannot be created, edited, deleted, or have its password reset through the UI or API. It only ever exists via the startup seed. If you ever need to reset it, delete the `Code` row from the `users` table and restart the backend — it will be re-created as `Code` / `Code`.
+
+> **In short:** log in as `Code` / `Code` to build the shared baseline everyone sees. Log in as a normal user/admin to work in a private sandbox on top of it.
 
 ---
 
@@ -276,6 +315,16 @@ curl -X POST http://localhost:8000/auth/setup \
   -d '{"username": "admin", "password": "yourpassword", "job_title": "Safety Manager"}'
 ```
 
+### The Coder / Baseline Account (Auto-Created)
+
+You do **not** need to create this. The backend seeds it automatically on first startup — watch the backend terminal for:
+
+```
+[startup] seeded coder account (Code/Code)
+```
+
+Log in with **`Code`** / **`Code`** to manage the shared baseline (analytics, historical uploads, user management). See [How It Works — Baseline & Sandbox](#how-it-works--baseline--sandbox) for what "baseline" means and how it differs from a normal user's sandbox.
+
 ### Upload Historical Incident Data (Optional)
 
 Log in as admin, navigate to the **Admin** page, and use the historical data upload section to import `.xls` / `.xlsx` files of past incidents. The system supports three incident types: Personal Injuries, Near Miss, and Equipment Damage.
@@ -332,6 +381,32 @@ Run the `setval()` commands in [Section 5](#5-set-up-the-backend) to resync Post
 
 ### `NaN` values causing PostgreSQL JSON insert failures
 Historical XLS files with empty cells produce Python `float('nan')` values which PostgreSQL JSON columns reject. The sanitizer in the upload pipeline handles this automatically. If you see this error outside of historical upload, ensure `_sanitize_for_json()` is applied to all JSON fields before insert.
+
+### Every login fails with "Invalid username or password"
+The backend restarted under the wrong Python environment. Make sure the `safety-chatbot` conda env is **activated** in the backend terminal before running `uvicorn` (`conda activate safety-chatbot`). Running under a different interpreter can break password hashing (`bcrypt`/`passlib`) so that *every* login is rejected.
+
+### The coder (`Code`) login doesn't work
+It's seeded only on backend **startup**, and only if a user named `Code` doesn't already exist. Restart the backend and confirm you see `[startup] seeded coder account (Code/Code)` in the log. The username is `Code` (capital C), not `coder`.
+
+---
+
+## 10. Sharing Your Instance (Optional)
+
+If you want to let someone use your locally-running app over the internet — without them installing anything — expose the frontend with a **Cloudflare Quick Tunnel**.
+
+1. Install `cloudflared`: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/
+2. Make sure the frontend (`npm run dev`) and backend are already running.
+3. Open a **sixth terminal** and run:
+
+```bash
+cloudflared tunnel --url http://localhost:5173
+```
+
+4. `cloudflared` prints a public URL like `https://<random>.trycloudflare.com`. Share that link — that's the whole app.
+
+You only need to tunnel port **5173** (the frontend). The Vite dev server proxies `/api` to the backend and has `allowedHosts` enabled, so the backend is reached through the same public URL automatically.
+
+> If Vite started on a different port (it prints `Local: http://localhost:XXXX` on launch — e.g. 5174 if 5173 was taken), use that port number in the command instead of 5173.
 
 ---
 
