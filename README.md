@@ -207,8 +207,8 @@ C:\minio\minio.exe server C:\minio\data --console-address :9001
 ## 3. Clone the Repository
 
 ```bash
-git clone https://github.com/your-org/safety-chatbot.git
-cd safety-chatbot
+git clone https://github.com/Dhwanil832/AIAAI_Sandbox.git
+cd AIAAI_Sandbox.git
 ```
 
 ---
