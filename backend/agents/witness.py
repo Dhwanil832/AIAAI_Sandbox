@@ -114,7 +114,9 @@ async def generate_incident_summary(context_document: dict, report_json: dict) -
         "If multiple accounts are provided, synthesize them into one coherent narrative. "
         "If accounts contradict each other, note the discrepancy briefly and factually. "
         "Do not use bullet points. Do not include headers. Write 3 to 5 sentences maximum. "
-        "Do not add information that is not in the provided data."
+        "Do not add information that is not in the provided data. "
+        "SIF stands for Serious Injury or Fatality: write it as 'SIF case' or 'SIF potential' "
+        "and never expand it any other way."
     )
 
     user_prompt = (

@@ -26,6 +26,7 @@ from agents.smart_intake import (
     get_missing_fields
 )
 from agents.flagging import check_flags
+from core.images import validate_image
 from agents.formatter import format_report
 from agents.similarity import find_similar
 from agents.corrective_actions import get_corrective_action_suggestions
@@ -33,7 +34,7 @@ from agents.notifier import notify_admins_on_submit
 from agents.vision_agent import analyze_image
 from agents.vision_reasoning import run_vision_reasoning_gate
 from core.qdrant import upsert_incident
-from core.sandbox import get_sandbox_id
+from core.sandbox import get_sandbox_id, draft_scope_filter
 import json
 import copy
 import uuid
@@ -127,6 +128,36 @@ def _apply_field_suggestions(session: dict, suggestions: dict):
 
 # ── Vision image handling (mid-intake + cold-start) ───────────────────────────
 
+def _rejected_photo_with_text(vision_result: dict, request) -> bool:
+    """True when the photo was unusable but the reporter also typed something that must not be lost."""
+    return (
+        vision_result.get("quality_ok") is False
+        and bool((request.message or "").strip())
+        and not request.button_choice
+    )
+
+
+def _pop_vision_note(session: dict) -> str:
+    """
+    The vision handler already appended its retake request to the chat history. Take it back out so the
+    history stays in order (user text, bot reply, then the photo note) once the text has been processed.
+    """
+    history = session.get("chat_history", [])
+    if history and not history[-1].get("is_user"):
+        return history.pop()["content"]
+    return ""
+
+
+def _append_photo_note(session: dict, result: dict, note: str) -> dict:
+    """Add the photo retake request after the bot's reply to the typed text."""
+    if not note:
+        return result
+    result = dict(result)
+    result["response"] = f"{result.get('response', '')}\n\n📷 {note}".strip()
+    save_message(session, note, is_user=False)
+    return result
+
+
 async def _handle_intake_image(
     session_id: str,
     session: dict,
@@ -164,7 +195,8 @@ async def _handle_intake_image(
             "response": quality_message,
             "show_widget": None,
             "extracted": get_report_with_incident_type(session),
-            "options": None
+            "options": None,
+            "quality_ok": False,
         }
 
     # Apply any field suggestions as soft prefills — happens regardless of observations
@@ -367,9 +399,11 @@ async def chat_message(
     sandbox_id: str = Depends(get_sandbox_id)
 ):
     session_id = request.session_id or str(uuid.uuid4())
+    photo_note = None
 
     # ── Image handling — runs before process_message ──────────────────────────
     if request.image_b64:
+        validate_image(request.image_b64, request.image_type)
         session = get_session(session_id)
         vision_result = await _handle_intake_image(
             session_id=session_id,
@@ -380,13 +414,18 @@ async def chat_message(
         )
         # Vision responded directly (bad quality or cold-start first message)
         if vision_result is not None:
-            return ChatResponse(
-                session_id=session_id,
-                response=vision_result["response"],
-                show_widget=vision_result.get("show_widget"),
-                extracted=vision_result.get("extracted"),
-                options=vision_result.get("options")
-            )
+            if _rejected_photo_with_text(vision_result, request):
+                # Don't lose the text that came with the unusable photo: process it normally,
+                # then append the retake request after the bot's reply.
+                photo_note = _pop_vision_note(session)
+            else:
+                return ChatResponse(
+                    session_id=session_id,
+                    response=vision_result["response"],
+                    show_widget=vision_result.get("show_widget"),
+                    extracted=vision_result.get("extracted"),
+                    options=vision_result.get("options")
+                )
         # Vision injected silently — fall through to process_message below
 
     result = await process_message(
@@ -407,6 +446,9 @@ async def chat_message(
         clear_session(session_id)
         return response
 
+    if photo_note:
+        result = _append_photo_note(get_session(session_id), result, photo_note)
+
     return ChatResponse(
         session_id=session_id,
         response=result.get("response", ""),
@@ -421,7 +463,8 @@ async def chat_message(
 async def save_progress(
     request: ChatRequest,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     if not request.session_id:
         raise HTTPException(status_code=400, detail="session_id required")
@@ -430,8 +473,9 @@ async def save_progress(
     report_data = get_report_with_incident_type(session)
     chat_history = session.get("chat_history", [])
 
-    existing = db.query(UnfinishedReport).filter(
-        UnfinishedReport.session_id == request.session_id
+    existing = draft_scope_filter(db.query(UnfinishedReport), current_user, sandbox_id).filter(
+        UnfinishedReport.session_id == request.session_id,
+        UnfinishedReport.user_id == current_user.id
     ).first()
 
     if existing:
@@ -444,6 +488,7 @@ async def save_progress(
     else:
         unfinished = UnfinishedReport(
             user_id=current_user.id,
+            sandbox_id=None if current_user.role == "coder" else sandbox_id,
             session_id=request.session_id,
             report_json=json.dumps(report_data),
             chat_history=json.dumps(chat_history),
@@ -461,12 +506,13 @@ async def save_progress(
 async def resume_chat(
     request: ChatRequest,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     if not request.session_id:
         raise HTTPException(status_code=400, detail="session_id required")
 
-    unfinished = db.query(UnfinishedReport).filter(
+    unfinished = draft_scope_filter(db.query(UnfinishedReport), current_user, sandbox_id).filter(
         UnfinishedReport.session_id == request.session_id,
         UnfinishedReport.user_id == current_user.id
     ).first()
@@ -534,9 +580,11 @@ async def smart_chat_message(
     sandbox_id: str = Depends(get_sandbox_id)
 ):
     session_id = request.session_id or str(uuid.uuid4())
+    photo_note = None
 
     # ── Image handling — runs before smart_process_message ────────────────────
     if request.image_b64:
+        validate_image(request.image_b64, request.image_type)
         # Smart mode uses smart_get_session but vision logic is identical
         from agents.smart_intake import get_session as smart_get_sess
         session = smart_get_sess(session_id)
@@ -548,13 +596,16 @@ async def smart_chat_message(
             image_filename=request.image_filename or "image.jpg"
         )
         if vision_result is not None:
-            return ChatResponse(
-                session_id=session_id,
-                response=vision_result["response"],
-                show_widget=vision_result.get("show_widget"),
-                extracted=vision_result.get("extracted"),
-                options=vision_result.get("options")
-            )
+            if _rejected_photo_with_text(vision_result, request):
+                photo_note = _pop_vision_note(session)
+            else:
+                return ChatResponse(
+                    session_id=session_id,
+                    response=vision_result["response"],
+                    show_widget=vision_result.get("show_widget"),
+                    extracted=vision_result.get("extracted"),
+                    options=vision_result.get("options")
+                )
 
     result = await smart_process_message(
         session_id=session_id,
@@ -576,6 +627,9 @@ async def smart_chat_message(
         smart_clear_session(session_id)
         return response
 
+    if photo_note:
+        result = _append_photo_note(smart_get_session(session_id), result, photo_note)
+
     return ChatResponse(
         session_id=session_id,
         response=result.get("response", ""),
@@ -590,7 +644,8 @@ async def smart_chat_message(
 async def smart_save_progress(
     request: ChatRequest,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     if not request.session_id:
         raise HTTPException(status_code=400, detail="session_id required")
@@ -603,8 +658,9 @@ async def smart_save_progress(
     report_data["_narrative"] = session.get("narrative", "")
     report_data["_mode"] = "smart"
 
-    existing = db.query(UnfinishedReport).filter(
-        UnfinishedReport.session_id == request.session_id
+    existing = draft_scope_filter(db.query(UnfinishedReport), current_user, sandbox_id).filter(
+        UnfinishedReport.session_id == request.session_id,
+        UnfinishedReport.user_id == current_user.id
     ).first()
 
     if existing:
@@ -617,6 +673,7 @@ async def smart_save_progress(
     else:
         unfinished = UnfinishedReport(
             user_id=current_user.id,
+            sandbox_id=None if current_user.role == "coder" else sandbox_id,
             session_id=request.session_id,
             report_json=json.dumps(report_data),
             chat_history=json.dumps(chat_history),
@@ -634,12 +691,13 @@ async def smart_save_progress(
 async def smart_resume_chat(
     request: ChatRequest,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     if not request.session_id:
         raise HTTPException(status_code=400, detail="session_id required")
 
-    unfinished = db.query(UnfinishedReport).filter(
+    unfinished = draft_scope_filter(db.query(UnfinishedReport), current_user, sandbox_id).filter(
         UnfinishedReport.session_id == request.session_id,
         UnfinishedReport.user_id == current_user.id
     ).first()

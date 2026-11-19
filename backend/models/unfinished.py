@@ -18,6 +18,9 @@ class UnfinishedReport(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
+    # Drafts are private to the sandbox they were started in (NULL for the coder account)
+    sandbox_id = Column(String, nullable=True, index=True)
+
     # Relationships
     user = relationship("User", back_populates="unfinished_reports")
     uploaded_files = relationship("UploadedFile", back_populates="unfinished_report")

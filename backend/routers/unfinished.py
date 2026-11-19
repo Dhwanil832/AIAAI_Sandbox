@@ -4,6 +4,7 @@ from database import get_db
 from core.dependencies import get_current_user
 from models.user import User
 from models.unfinished import UnfinishedReport
+from core.sandbox import get_sandbox_id, draft_scope_filter
 import json
 
 router = APIRouter()
@@ -12,11 +13,12 @@ router = APIRouter()
 @router.get("/")
 async def list_unfinished(
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
-    """List all unfinished reports for the current user."""
+    """List all unfinished reports for the current user, within their own sandbox."""
     reports = (
-        db.query(UnfinishedReport)
+        draft_scope_filter(db.query(UnfinishedReport), current_user, sandbox_id)
         .filter(UnfinishedReport.user_id == current_user.id)
         .order_by(UnfinishedReport.updated_at.desc())
         .all()
@@ -28,10 +30,11 @@ async def list_unfinished(
 async def discard_unfinished(
     unfinished_id: int,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     """Discard an unfinished report."""
-    report = db.query(UnfinishedReport).filter(
+    report = draft_scope_filter(db.query(UnfinishedReport), current_user, sandbox_id).filter(
         UnfinishedReport.id == unfinished_id,
         UnfinishedReport.user_id == current_user.id
     ).first()

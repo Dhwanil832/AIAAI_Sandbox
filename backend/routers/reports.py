@@ -1,6 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 from pydantic import BaseModel
 from typing import Optional
 from database import get_db
@@ -529,13 +531,17 @@ async def edit_report(
     if not report or not is_in_scope(report, current_user, sandbox_id):
         raise HTTPException(status_code=404, detail="Report not found")
 
-    current = report.report_json if isinstance(report.report_json, dict) else json.loads(report.report_json)
+    # Work on a deep copy and flag the column dirty: mutating the JSON in place and reassigning
+    # the same object is invisible to SQLAlchemy, so the edit would silently never be saved.
+    stored = report.report_json if isinstance(report.report_json, dict) else json.loads(report.report_json)
+    current = copy.deepcopy(stored)
 
     for section, fields in updates.items():
         if section in current and isinstance(fields, dict):
             current[section].update(fields)
 
     report.report_json = current
+    flag_modified(report, "report_json")
     report.last_modified_name = current_user.username
     report.last_modified_job = current_user.job_title or ""
 
@@ -589,7 +595,10 @@ async def nominate_witness(
         raise HTTPException(status_code=403, detail="Access denied")
 
     # Validate the nominated username exists
-    witness_user = db.query(User).filter(User.username == request.username).first()
+    witness_user = db.query(User).filter(
+        User.username == request.username,
+        or_(User.sandbox_id == None, User.sandbox_id == sandbox_id)
+    ).first()
     if not witness_user:
         raise HTTPException(status_code=404, detail=f"User '{request.username}' not found")
 

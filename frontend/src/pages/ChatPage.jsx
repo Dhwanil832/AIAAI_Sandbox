@@ -6,6 +6,7 @@ import {
   startSmartChat, sendSmartMessage, saveSmartProgress, resumeSmartChat
 } from '../api/chat'
 import { fileToBase64 } from '../api/vision'
+import client from '../api/client'
 import ThemeToggle from '../components/ThemeToggle'
 import NotificationBell from '../components/NotificationBell'
 
@@ -388,13 +389,13 @@ export default function ChatPage() {
         try {
           const formData = new FormData()
           formData.append('file', blob, 'audio.webm')
-          const token = localStorage.getItem('token')
-          const res = await fetch('http://localhost:8000/transcribe/', {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${token}` },
-            body: formData
+          // Same axios client as every other call: relative /api path (works from any device),
+          // auth + sandbox headers, and the 401-to-login handling. Content-Type must be left for
+          // the browser to set so the multipart boundary is included.
+          const res = await client.post('/transcribe/', formData, {
+            headers: { 'Content-Type': undefined }
           })
-          const data = await res.json()
+          const data = res.data
           if (data.text) setInput(prev => prev ? `${prev} ${data.text}` : data.text)
         } catch (e) {
           console.error('Transcription failed:', e)

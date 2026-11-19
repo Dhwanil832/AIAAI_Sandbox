@@ -4,9 +4,15 @@ from pydantic import BaseModel
 from typing import Optional
 from database import get_db
 from models.user import User
+from models.report import IncidentReport
+from models.vision import VisionThread
+from models.notification import Notification
+from models.unfinished import UnfinishedReport
 from schemas.user import UserUpdate, UserResetPassword, UserResponse, UserListResponse
 from core.auth import hash_password
 from core.dependencies import get_current_admin_or_coder
+from core.sandbox import get_sandbox_id, user_scope_filter, can_manage_user
+from sqlalchemy import or_
 from datetime import datetime
 
 router = APIRouter()
@@ -24,9 +30,11 @@ class UserCreate(BaseModel):
 def create_user(
     body: UserCreate,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin_or_coder)
+    current_admin: User = Depends(get_current_admin_or_coder),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
-    """Admin only — create a new user."""
+    """Admin only — create a new user (in the caller's sandbox; baseline when the coder does it)."""
+    new_scope = None if current_admin.role == "coder" else sandbox_id
     if len(body.username.strip()) < 3:
         raise HTTPException(status_code=400, detail="Username must be at least 3 characters")
     if len(body.password) < 6:
@@ -34,12 +42,12 @@ def create_user(
     if body.role not in ("user", "admin"):
         raise HTTPException(status_code=400, detail="Role must be 'user' or 'admin'")
 
-    existing = db.query(User).filter(User.username == body.username).first()
+    existing = user_scope_filter(db.query(User), current_admin, sandbox_id).filter(User.username == body.username).first()
     if existing:
         raise HTTPException(status_code=400, detail="Username already taken")
 
     if body.email:
-        existing_email = db.query(User).filter(User.email == body.email).first()
+        existing_email = user_scope_filter(db.query(User), current_admin, sandbox_id).filter(User.email == body.email).first()
         if existing_email:
             raise HTTPException(status_code=400, detail="Email already in use")
 
@@ -50,7 +58,8 @@ def create_user(
         job_title=body.job_title or None,
         role=body.role,
         is_active=True,
-        created_at=datetime.utcnow()
+        created_at=datetime.utcnow(),
+        sandbox_id=new_scope
     )
     db.add(new_user)
     db.commit()
@@ -62,10 +71,11 @@ def create_user(
 @router.get("/", response_model=UserListResponse)
 def list_users(
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin_or_coder)
+    current_admin: User = Depends(get_current_admin_or_coder),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
-    """Admin only — list all users."""
-    users = db.query(User).order_by(User.created_at.desc()).all()
+    """Admin only — list baseline users plus users created in the caller's sandbox."""
+    users = user_scope_filter(db.query(User), current_admin, sandbox_id).order_by(User.created_at.desc()).all()
     return {"total": len(users), "users": users}
 
 
@@ -73,10 +83,11 @@ def list_users(
 def get_user(
     user_id: int,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin_or_coder)
+    current_admin: User = Depends(get_current_admin_or_coder),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     """Admin only — get a single user by ID."""
-    user = db.query(User).filter(User.id == user_id).first()
+    user = user_scope_filter(db.query(User), current_admin, sandbox_id).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     return user
@@ -87,12 +98,16 @@ def update_user(
     user_id: int,
     updates: UserUpdate,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin_or_coder)
+    current_admin: User = Depends(get_current_admin_or_coder),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     """Admin only — update a user's email, job title, role, or active status."""
-    user = db.query(User).filter(User.id == user_id).first()
+    user = user_scope_filter(db.query(User), current_admin, sandbox_id).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+
+    if user.id != current_admin.id and not can_manage_user(user, current_admin, sandbox_id):
+        raise HTTPException(status_code=403, detail="Demo accounts are read-only — you can manage users you created in this sandbox")
 
     if user.role == "coder":
         raise HTTPException(status_code=403, detail="The coder account cannot be modified")
@@ -104,7 +119,7 @@ def update_user(
         raise HTTPException(status_code=400, detail="You cannot change your own role")
 
     if updates.email is not None:
-        existing = db.query(User).filter(
+        existing = user_scope_filter(db.query(User), current_admin, sandbox_id).filter(
             User.email == updates.email,
             User.id != user_id
         ).first()
@@ -134,12 +149,16 @@ def reset_password(
     user_id: int,
     body: UserResetPassword,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin_or_coder)
+    current_admin: User = Depends(get_current_admin_or_coder),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     """Admin only — reset a user's password."""
-    user = db.query(User).filter(User.id == user_id).first()
+    user = user_scope_filter(db.query(User), current_admin, sandbox_id).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+
+    if user.id != current_admin.id and not can_manage_user(user, current_admin, sandbox_id):
+        raise HTTPException(status_code=403, detail="Demo accounts are read-only — you can manage users you created in this sandbox")
 
     if user.role == "coder":
         raise HTTPException(status_code=403, detail="The coder account cannot be modified")
@@ -158,18 +177,36 @@ def reset_password(
 def delete_user(
     user_id: int,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin_or_coder)
+    current_admin: User = Depends(get_current_admin_or_coder),
+    sandbox_id: str = Depends(get_sandbox_id)
 ):
     """Admin only — delete a user. Cannot delete your own account."""
-    user = db.query(User).filter(User.id == user_id).first()
+    user = user_scope_filter(db.query(User), current_admin, sandbox_id).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+
+    if user.id != current_admin.id and not can_manage_user(user, current_admin, sandbox_id):
+        raise HTTPException(status_code=403, detail="Demo accounts are read-only — you can manage users you created in this sandbox")
 
     if user.role == "coder":
         raise HTTPException(status_code=403, detail="The coder account cannot be deleted")
 
     if user.id == current_admin.id:
         raise HTTPException(status_code=400, detail="You cannot delete your own account")
+
+    # Reports and vision threads must keep their author, so a user who filed any can't be hard-deleted
+    # (this used to surface as a 500 from the foreign key). Deactivate them instead.
+    has_reports = db.query(IncidentReport.id).filter(IncidentReport.user_id == user.id).first()
+    has_threads = db.query(VisionThread.id).filter(VisionThread.triggered_by_user_id == user.id).first()
+    if has_reports or has_threads:
+        raise HTTPException(
+            status_code=409,
+            detail="This user has submitted reports, so they can't be deleted. Deactivate the account instead."
+        )
+
+    # Purely personal records go with the user
+    db.query(Notification).filter(Notification.user_id == user.id).delete(synchronize_session=False)
+    db.query(UnfinishedReport).filter(UnfinishedReport.user_id == user.id).delete(synchronize_session=False)
 
     db.delete(user)
     db.commit()

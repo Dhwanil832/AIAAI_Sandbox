@@ -1,0 +1,37 @@
+# ── Secrets / local config ────────────────────────────────────────────────────
+# Each machine keeps its own backend/.env (database URL, secret key, MinIO keys).
+.env
+.env.*
+!.env.example
+
+# ── Python ────────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# ── Local databases and service data (never belongs in git) ───────────────────
+*.db
+*.sqlite3
+# Qdrant writes ./storage and ./snapshots into whatever folder it was started from
+storage/
+snapshots/
+.qdrant-initialized
+# MinIO / Postgres data and data dumps used to copy a machine's state
+minio-data/
+*.dump
+*.sql.gz
+backups/
+
+# ── Frontend ──────────────────────────────────────────────────────────────────
+node_modules/
+frontend/dist/
+.vite/
+
+# ── Logs / OS / editor ────────────────────────────────────────────────────────
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,8 +1,6 @@
-import { useEffect } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { AuthProvider, useAuth } from './context/AuthContext'
 import { ThemeProvider } from './context/ThemeContext'
-import { sendCleanupBeacon } from './api/sandbox'
 import LoginPage from './pages/LoginPage'
 import ChatPage from './pages/ChatPage'
 import DashboardPage from './pages/DashboardPage'
@@ -25,12 +23,8 @@ const AdminRoute = ({ children }) => {
 }
 
 export default function App() {
-  useEffect(() => {
-    const handlePageHide = () => sendCleanupBeacon()
-    window.addEventListener('pagehide', handlePageHide)
-    return () => window.removeEventListener('pagehide', handlePageHide)
-  }, [])
-
+  // No pagehide cleanup beacon: it fired on refresh too, wiping the sandbox mid-demo.
+  // Cleanup is the Reset button + server idle purge.
   return (
     <ThemeProvider>
       <AuthProvider>

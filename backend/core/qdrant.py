@@ -181,7 +181,7 @@ async def search_similar(
                     FieldCondition(key="is_baseline", match=MatchValue(value=True)),
                     FieldCondition(key="sandbox_id", match=MatchValue(value=sandbox_id or "")),
                 ],
-                min_should=1,
+                # `should` alone already means "at least one must match" in Qdrant.
             )
 
         results = client.query_points(

@@ -426,7 +426,7 @@ function VisualInvestigationPanel({ thread }) {
 // ── Main page ─────────────────────────────────────────────────────────────────
 export default function ReportPage() {
   const { id } = useParams()
-  const { user } = useAuth()
+  const { user, logoutUser } = useAuth()
   const navigate = useNavigate()
 
   const [report, setReport] = useState(null)
@@ -461,7 +461,7 @@ export default function ReportPage() {
       const data = await getReport(id)
       setReport(data)
       // Fetch vision thread if admin
-      if (user?.role === 'admin') {
+      if (user?.role === 'admin' || user?.role === 'coder') {
         fetchVisionThread(id)
       }
     } catch (e) {
@@ -646,8 +646,9 @@ export default function ReportPage() {
 
   const getWitnessNominations = () => report?.witness_nominations || []
 
-  const isReporter = report && user && report.user_id === user.id && user.role !== 'admin'
-  const isAdmin    = user?.role === 'admin'
+  // The coder (baseline editor) gets the same report tools as an admin
+  const isAdmin    = user?.role === 'admin' || user?.role === 'coder'
+  const isReporter = report && user && report.user_id === user.id && !isAdmin
   const canNominate = isReporter || isAdmin
 
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -691,7 +692,7 @@ export default function ReportPage() {
           <button onClick={() => navigate('/dashboard')} className="w-full text-left px-3 py-2 rounded text-sm font-mono text-gray-400 hover:text-white hover:bg-gray-800 transition-colors">
             Dashboard
           </button>
-          {user?.role === 'admin' && (
+          {isAdmin && (
             <button onClick={() => navigate('/admin')} className="w-full text-left px-3 py-2 rounded text-sm font-mono text-gray-400 hover:text-white hover:bg-gray-800 transition-colors">
               Admin
             </button>
@@ -702,6 +703,12 @@ export default function ReportPage() {
           <div className="text-gray-600 text-xs font-mono mb-3">{user?.job_title}</div>
           <NotificationBell />
           <ThemeToggle />
+          <button
+            onClick={logoutUser}
+            className="text-gray-500 hover:text-red-400 text-xs font-mono transition-colors"
+          >
+            Sign out
+          </button>
         </div>
       </div>
 
@@ -948,7 +955,7 @@ export default function ReportPage() {
         ) : null}
 
         {/* Admin action bar */}
-        {report && user?.role === 'admin' && (
+        {report && isAdmin && (
           <div className="border-t border-gray-800 bg-gray-900">
             {showNoteInput && (
               <div className="px-8 pt-4 pb-2 border-b border-gray-800">

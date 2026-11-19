@@ -400,27 +400,10 @@ async def _notify_supervisor_secondary_flag(
     that was not in the original report.
     """
     try:
-        from models.user import User
-        admins = db.query(User).filter(User.role == "admin").all()
-        for admin in admins:
-            notification = Notification(
-                user_id=admin.id,
-                type="secondary_hazard_confirmed",
-                title="Active hazard confirmed during visual review",
-                message=(
-                    f"A reporter confirmed an unreported hazard on report #{report_id}: "
-                    f"{observation}"
-                ),
-                metadata=json.dumps({
-                    "report_id": report_id,
-                    "observation": observation
-                }),
-                is_read=False,
-                created_at=datetime.utcnow()
-            )
-            db.add(notification)
+        from agents.notifier import notify_admins_secondary_hazard
+        notify_admins_secondary_hazard(report_id, observation, db)
         db.flush()
-        print(f"[vision_conversation] secondary hazard notification sent to {len(admins)} admins")
+        print(f"[vision_conversation] secondary hazard notification sent")
     except Exception as e:
         print(f"[vision_conversation] supervisor notification failed: {e}")
 

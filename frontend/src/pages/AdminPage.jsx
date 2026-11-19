@@ -411,37 +411,37 @@ export default function AdminPage() {
             {usersLoading ? (
               <div className="text-gray-600 text-xs font-mono">Loading users...</div>
             ) : (
-              <div className="bg-gray-900 border border-gray-800 rounded-lg overflow-hidden">
+              <div className="bg-gray-900 border border-gray-800 rounded-lg overflow-x-auto">
                 <table className="w-full text-xs font-mono">
                   <thead>
                     <tr className="border-b border-gray-800 text-gray-500 uppercase tracking-wider">
-                      <th className="text-left px-4 py-3">Username</th>
-                      <th className="text-left px-4 py-3">Job Title</th>
-                      <th className="text-left px-4 py-3">Role</th>
-                      <th className="text-left px-4 py-3">Status</th>
-                      <th className="text-left px-4 py-3">Actions</th>
+                      <th className="text-left px-2 sm:px-4 py-3">Username</th>
+                      <th className="text-left px-2 sm:px-4 py-3 hidden sm:table-cell">Job Title</th>
+                      <th className="text-left px-2 sm:px-4 py-3">Role</th>
+                      <th className="text-left px-2 sm:px-4 py-3">Status</th>
+                      <th className="text-left px-2 sm:px-4 py-3">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
                     {users.map((u) => (
                       <tr key={u.id} className="border-b border-gray-800 last:border-0 hover:bg-gray-800/50">
-                        <td className="px-4 py-3 text-white">{u.username}</td>
-                        <td className="px-4 py-3 text-gray-400">{u.job_title || '—'}</td>
-                        <td className="px-4 py-3">
+                        <td className="px-2 sm:px-4 py-3 text-white break-all">{u.username}</td>
+                        <td className="px-2 sm:px-4 py-3 text-gray-400 hidden sm:table-cell">{u.job_title || '—'}</td>
+                        <td className="px-2 sm:px-4 py-3">
                           <span className={`px-2 py-0.5 rounded text-xs ${u.role === 'admin' ? 'bg-orange-900/40 text-orange-400' : 'bg-gray-800 text-gray-400'}`}>
                             {u.role}
                           </span>
                         </td>
-                        <td className="px-4 py-3">
+                        <td className="px-2 sm:px-4 py-3">
                           <span className={`px-2 py-0.5 rounded text-xs ${u.is_active ? 'bg-green-900/40 text-green-400' : 'bg-red-900/40 text-red-400'}`}>
                             {u.is_active ? 'Active' : 'Inactive'}
                           </span>
                         </td>
-                        <td className="px-4 py-3">
+                        <td className="px-2 sm:px-4 py-3">
                           {u.role === 'coder' ? (
                             <span className="text-gray-600 italic">Protected — baseline editor</span>
                           ) : (
-                          <div className="flex items-center gap-3">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                             <button
                               onClick={() => { setEditingUser(u); setEditFields({ email: u.email || '', job_title: u.job_title || '', role: u.role }) }}
                               className="text-gray-400 hover:text-white transition-colors"

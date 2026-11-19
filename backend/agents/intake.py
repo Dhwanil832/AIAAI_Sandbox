@@ -2,6 +2,7 @@ from typing import Optional
 from agents.extractor import extract_fields, infer_incident_type
 from agents.flagging import check_flags
 from core.ollama import generate_summary
+from core.dates import should_replace_datetime
 import copy
 
 SESSIONS = {}
@@ -125,12 +126,77 @@ def merge_extracted(session: dict, extracted: dict):
                 continue
             if not (isinstance(value, str) and value.strip()):
                 continue
-            canonical_section = FIELD_TO_SECTION.get(key)
+            # Only accept fields belonging to sections required for this incident type.
+            # (Shared fields like sif_case must land in the matching section, not the first one.)
+            allowed = get_required_sections(session.get("incident_type", ""))
+            canonical_section = next(
+                (s for s in allowed if key in REQUIRED_FIELDS[s]), None
+            )
             if not canonical_section:
-                continue
-            if not session["report"][canonical_section].get(key):
+                if not session.get("incident_type") and FIELD_TO_SECTION.get(key) == "basic_info":
+                    canonical_section = "basic_info"
+                else:
+                    continue
+            existing = session["report"][canonical_section].get(key)
+            if not existing or (key == "datetime" and should_replace_datetime(existing, value)):
                 session["report"][canonical_section][key] = value.strip()
                 print(f"[intake] wrote {canonical_section}.{key} = '{value.strip()}'")
+
+
+_CORRECTION_TRIGGERS = {
+    "no", "nope", "make a correction", "correction", "a correction", "i want to make a correction",
+    "change something", "change", "edit", "something is wrong", "not correct",
+}
+_CANCEL_PHRASES = {"cancel", "never mind", "nevermind", "back", "keep as is", "leave it", "no changes"}
+_ASK_CORRECTION = (
+    "No problem — what would you like to change? Just tell me, for example "
+    "\"severity to medium\" or \"the shift was night\"."
+)
+_CORRECTION_NOT_UNDERSTOOD = (
+    "I couldn't tell which detail you want to change. Try something like \"severity to medium\" "
+    "or \"location to Warehouse B\", or say \"cancel\" to keep everything as it is."
+)
+
+
+def _allowed_correction_fields(session: dict) -> dict:
+    """Fields the worker may correct for this incident type (never the incident type itself)."""
+    return {
+        section: [f for f in REQUIRED_FIELDS[section] if f != "incident_type"]
+        for section in get_required_sections(session["incident_type"])
+    }
+
+
+async def _apply_correction(session: dict, msg: str) -> list[str]:
+    """
+    Apply a worker's correction to the report. Supports the explicit "field to value" form
+    and free-text corrections interpreted by the LLM. Returns human-readable change lines
+    (empty when nothing could be applied).
+    """
+    from agents.extractor import extract_correction
+
+    allowed = _allowed_correction_fields(session)
+    changes = {}
+
+    low = msg.lower()
+    idx = low.find(" to ")
+    if idx > 0:
+        field = low[:idx].strip().replace(" ", "_")
+        value = msg[idx + 4:].strip()
+        for section, fields in allowed.items():
+            if field in fields and value:
+                changes = {section: {field: value}}
+
+    if not changes and msg:
+        changes = await extract_correction(msg, session["report"], allowed)
+
+    descs = []
+    for section, fields in changes.items():
+        for key, value in fields.items():
+            old = session["report"][section].get(key, "")
+            session["report"][section][key] = value
+            descs.append(f"{key.replace('_', ' ')}: {old or 'none'} → {value}")
+            print(f"[intake] correction {section}.{key}: '{old}' -> '{value}'")
+    return descs
 
 
 def get_report_with_incident_type(session: dict) -> dict:
@@ -370,19 +436,33 @@ async def process_message(
                 "summary": report
             }
         else:
-            if user_message and " to " in user_message.lower():
-                parts = user_message.lower().split(" to ", 1)
-                field_name = parts[0].strip().replace(" ", "_")
-                new_value = parts[1].strip()
-                canonical_section = FIELD_TO_SECTION.get(field_name)
-                if canonical_section:
-                    session["report"][canonical_section][field_name] = new_value
-            response = "Got it. Here's the updated information, does this look correct?"
+            msg = (user_message or "").strip()
+            low = msg.lower()
+
+            if low in _CANCEL_PHRASES:
+                session["correcting"] = False
+                response = "Okay, leaving everything as it is. Does everything look correct?"
+                widget = "confirm-buttons"
+            elif low in _CORRECTION_TRIGGERS:
+                session["correcting"] = True
+                response = _ASK_CORRECTION
+                widget = None
+            else:
+                descs = await _apply_correction(session, msg)
+                if descs:
+                    session["correcting"] = False
+                    response = f"Updated — {'; '.join(descs)}.\n\nDoes everything look correct now?"
+                    widget = "confirm-buttons"
+                else:
+                    session["correcting"] = True
+                    response = _CORRECTION_NOT_UNDERSTOOD
+                    widget = None
+
             save_message(session, response, is_user=False)
             return {
                 "response": response,
                 "extracted": get_report_with_incident_type(session),
-                "show_widget": "confirm-buttons"
+                "show_widget": widget
             }
 
     # ── SUMMARY STEP ──────────────────────────────────────────────────────────
@@ -394,33 +474,38 @@ async def process_message(
                 "extracted": get_report_with_incident_type(session),
                 "show_widget": None
             }
-        elif user_message and " to " in user_message.lower():
-            parts = user_message.lower().split(" to ", 1)
-            field_name = parts[0].strip().replace(" ", "_")
-            new_value = parts[1].strip()
-            canonical_section = FIELD_TO_SECTION.get(field_name)
-            if canonical_section:
-                session["report"][canonical_section][field_name] = new_value
-
-            # Re-generate summary after correction
-            report = get_report_with_incident_type(session)
-            summary_text = await generate_summary(report)
-            session["generated_summary"] = summary_text
-
-            response = f"{summary_text}\n\nDoes everything look correct now?"
-            save_message(session, response, is_user=False)
-            return {
-                "response": response,
-                "extracted": report,
-                "show_widget": "summary-buttons"
-            }
         else:
-            response = "Does everything look correct? Click Submit Report to finalize."
+            msg = (user_message or "").strip()
+            low = msg.lower()
+
+            if not msg or low in _CANCEL_PHRASES:
+                session["correcting"] = False
+                response = "Does everything look correct? Click Submit Report to finalize."
+                widget = "summary-buttons"
+            elif low in _CORRECTION_TRIGGERS:
+                session["correcting"] = True
+                response = _ASK_CORRECTION
+                widget = None
+            else:
+                descs = await _apply_correction(session, msg)
+                if descs:
+                    # Re-generate the summary so it reflects the correction
+                    session["correcting"] = False
+                    report = get_report_with_incident_type(session)
+                    summary_text = await generate_summary(report)
+                    session["generated_summary"] = summary_text
+                    response = f"Updated — {'; '.join(descs)}.\n\n{summary_text}\n\nDoes everything look correct now?"
+                    widget = "summary-buttons"
+                else:
+                    session["correcting"] = True
+                    response = _CORRECTION_NOT_UNDERSTOOD
+                    widget = None
+
             save_message(session, response, is_user=False)
             return {
                 "response": response,
                 "extracted": get_report_with_incident_type(session),
-                "show_widget": "summary-buttons"
+                "show_widget": widget
             }
 
     # ── FIELD EXTRACTION ──────────────────────────────────────────────────────

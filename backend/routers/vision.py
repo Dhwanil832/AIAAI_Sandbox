@@ -10,6 +10,7 @@ from models.report import IncidentReport
 from agents.vision_agent import analyze_image
 from agents.vision_conversation import handle_vision_upload, handle_vision_reply
 from core.minio import get_image_presigned_url
+from core.images import validate_image
 from datetime import datetime
 
 router = APIRouter()
@@ -119,6 +120,8 @@ async def upload_mid_intake(
     Injects priority observation into session vision_context.
     Returns field_suggestions and reporter_message for intake agent to use.
     """
+    validate_image(request.image_b64, request.image_type)
+
     # Import here to avoid circular — intake imports are session-level
     from agents.intake import get_session
 
@@ -183,6 +186,8 @@ async def upload_post_submission(
     Reporter uploads image after receiving a vision follow-up notification.
     Only the reporter who owns the report can upload.
     """
+    validate_image(request.image_b64, request.image_type)
+
     thread = db.query(VisionThread).filter(VisionThread.id == thread_id).first()
     if not thread:
         raise HTTPException(status_code=404, detail="Vision thread not found")

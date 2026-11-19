@@ -2,10 +2,40 @@ import re
 import json
 import copy
 from core.ollama import chat_with_ollama
+from core.dates import date_instruction, should_replace_datetime
 
 SESSIONS = {}
 
 INCIDENT_TYPES = ["Personal Injuries", "Near Miss", "Equipment Damage"]
+
+# Phrases the worker says when they have nothing more to add
+_DONE_PHRASES = {
+    "no", "nope", "none", "nothing", "done", "ok", "okay", "alright", "fine",
+    "no that's everything", "that is everything", "that's everything", "thats everything",
+    "nothing else", "that's all", "thats all", "nothing more", "no more",
+    "that's it", "thats it", "that is it", "that is all",
+    "i'm done", "im done", "all done", "we're done", "were done",
+    "no more to add", "nothing to add", "no nothing", "no that's all", "no thats all",
+    "everything is correct", "no everything is correct", "looks good", "looks correct",
+    "correct", "yes that's everything", "yes that is everything",
+}
+
+def _is_done_message(message: str) -> bool:
+    """
+    True when every clause of the message is a "nothing more to add" phrase.
+    Normalises curly apostrophes (phone keyboards) and splits on punctuation so
+    "That’s all, done." matches the same as "that's all".
+    """
+    text = message.lower().replace("’", "'").replace("‘", "'")
+    clauses = [c.strip() for c in re.split(r"[,.;:!?\n]+", text) if c.strip()]
+    if not clauses:
+        return False
+    if all(c in _DONE_PHRASES for c in clauses):
+        return True
+    # "...<facts>. That's all I have, I'm done." — a closing done-clause after new info
+    last = re.sub(r"\s+(i have|i know|i've got|i got)$", "", clauses[-1])
+    return len(clauses) >= 2 and last in _DONE_PHRASES and last not in {"no", "none", "nothing", "correct", "fine", "ok", "okay"}
+
 
 REQUIRED_FIELDS = {
     "basic_info": ["datetime", "shift", "location", "person_involved", "person_type", "actions_taken", "severity"],
@@ -221,7 +251,8 @@ def merge_extracted(session: dict, extracted: dict):
                 canonical_section = FIELD_TO_SECTION.get(key, section)
             if canonical_section not in session["report"]:
                 continue
-            if not session["report"][canonical_section].get(key):
+            existing = session["report"][canonical_section].get(key)
+            if not existing or (key == "datetime" and should_replace_datetime(existing, value)):
                 session["report"][canonical_section][key] = value.strip()
                 print(f"[smart_intake] wrote {canonical_section}.{key} = '{value.strip()}'")
 
@@ -287,6 +318,8 @@ def build_extractor_messages(session: dict) -> list:
         f"\n\nALREADY COLLECTED (do not re-extract these):\n{json.dumps(already_collected, indent=2)}\n\n"
         f"RUNNING NARRATIVE:\n{narrative}\n\n"
         f"INCIDENT TYPE SO FAR: {session['incident_type'] or 'Unknown'}\n\n"
+        f"{date_instruction()}\n"
+        f"If the collected datetime is still relative (no year), you MAY output a corrected absolute datetime.\n\n"
         f"Now read the full conversation below and extract any new field values.\n"
     )
 
@@ -392,6 +425,11 @@ async def process_message(
         save_message(session, user_message, is_user=True)
 
     if session["step"] == "collecting":
+        # Detect worker "I have nothing more to add" signals
+        user_says_done = False
+        if user_message:
+            user_says_done = _is_done_message(user_message)
+
         correction_hint = session.pop("_correction_hint", None)
         conv_messages = build_conversation_messages(session, correction_hint=correction_hint)
         ext_messages = build_extractor_messages(session)
@@ -427,21 +465,43 @@ async def process_message(
             natural_text = conv_response.strip()
             natural_text = re.sub(r"```json.*?```", "", natural_text, flags=re.DOTALL).strip()
 
-            # Detect conversation ready signal
-            conv_ready = "CONV_READY" in natural_text
+            # Detect conversation ready signal — also treat user "nothing to add" as ready
+            conv_ready = "CONV_READY" in natural_text or user_says_done
             natural_text = natural_text.replace("CONV_READY", "").strip()
 
             # Check extractor completeness
             missing = get_missing_fields(session)
             ext_ready = session["incident_type"] and not missing
 
-            print(f"[smart_intake] conv_ready={conv_ready} ext_ready={ext_ready} missing={missing}")
+            print(f"[smart_intake] conv_ready={conv_ready} ext_ready={ext_ready} missing={missing} user_says_done={user_says_done}")
+            if not (ext_ready and not conv_ready):
+                session["skip_count"] = 0  # reset counter whenever we're not in Rule 3
 
             # ── FOUR RULES ────────────────────────────────────────────────────
             # Rule 1: Both ready → confirm
             if conv_ready and ext_ready:
                 print(f"[smart_intake] both ready → confirm")
                 session["step"] = "confirm"
+                # When triggered by user saying "done", skip the LLM's closing question
+                # and show the collected report summary for confirmation instead
+                if user_says_done:
+                    report = get_report_with_incident_type(session)
+                    basic = report.get("basic_info", {})
+                    confirm_text = (
+                        f"Great, I have everything I need. Here's a summary of what we've recorded:\n\n"
+                        f"• Person involved: {basic.get('person_involved', '—')}\n"
+                        f"• Location: {basic.get('location', '—')}\n"
+                        f"• Date/time: {basic.get('datetime', '—')}\n"
+                        f"• Severity: {basic.get('severity', '—')}\n"
+                        f"• Actions taken: {basic.get('actions_taken', '—')}\n\n"
+                        f"Does everything look correct?"
+                    )
+                    save_message(session, confirm_text, is_user=False)
+                    return {
+                        "response": confirm_text,
+                        "extracted": report,
+                        "show_widget": "confirm-buttons"
+                    }
                 save_message(session, natural_text, is_user=False)
                 return {
                     "response": natural_text,
@@ -461,10 +521,21 @@ async def process_message(
                 }
 
             # Rule 3: Extractor ready, conversation not ready
-            # Keep going — conversation may be picking up on something extractor missed
-            # Extractor will update on next turn without wiping existing fields
+            # Keep going — conversation may be picking up on something extractor missed.
+            # After 3 extra turns of this, force confirm so it doesn't loop forever.
             if ext_ready and not conv_ready:
-                print(f"[smart_intake] extractor ready but conversation still asking → keep going")
+                session["skip_count"] = session.get("skip_count", 0) + 1
+                if session["skip_count"] >= 3:
+                    print(f"[smart_intake] extractor ready, conv stuck for {session['skip_count']} turns → forcing confirm")
+                    session["step"] = "confirm"
+                    session["skip_count"] = 0
+                    save_message(session, natural_text, is_user=False)
+                    return {
+                        "response": natural_text,
+                        "extracted": get_report_with_incident_type(session),
+                        "show_widget": "confirm-buttons"
+                    }
+                print(f"[smart_intake] extractor ready but conversation still asking (skip_count={session['skip_count']}) → keep going")
                 save_message(session, natural_text, is_user=False)
                 return {
                     "response": natural_text,
@@ -481,6 +552,18 @@ async def process_message(
                     f"The system detected these fields are still missing: {', '.join(missing)}. "
                     f"Please ask the worker about these specifically before confirming."
                 )
+                # If user said they're done but fields are missing, don't echo their "done" response
+                # as the bot message — generate a follow-up question on the next turn instead
+                if user_says_done:
+                    missing_labels = ", ".join(f.replace("_", " ") for f in missing)
+                    ask_text = f"Before we wrap up, I just need a couple more details: {missing_labels}. Could you help me fill those in?"
+                    save_message(session, ask_text, is_user=False)
+                    return {
+                        "response": ask_text,
+                        "extracted": get_report_with_incident_type(session),
+                        "show_widget": None,
+                        "options": None
+                    }
                 save_message(session, natural_text, is_user=False)
                 return {
                     "response": natural_text,

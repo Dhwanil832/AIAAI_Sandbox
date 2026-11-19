@@ -89,13 +89,12 @@ async def get_analytics(
     today = datetime.utcnow()
     trend = []
     for i in range(5, -1, -1):
-        d = today.replace(day=1) - timedelta(days=1)
-        d = (today.replace(day=1) - timedelta(days=30 * i))
-        month_key = d.strftime("%Y-%m")
-        month_label = d.strftime("%b %Y")
+        # Calendar-month arithmetic: a flat 30*i day offset skips/duplicates months (Mar 31 - 60d lands in Jan)
+        idx = today.year * 12 + (today.month - 1) - i
+        d = datetime(idx // 12, idx % 12 + 1, 1)
         trend.append({
-            "month": month_label,
-            "count": monthly_counts.get(month_key, 0)
+            "month": d.strftime("%b %Y"),
+            "count": monthly_counts.get(d.strftime("%Y-%m"), 0)
         })
 
     return {

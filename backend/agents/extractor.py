@@ -1,6 +1,7 @@
 import re
 import json
 from core.ollama import chat_with_ollama
+from core.dates import date_instruction
 
 SYSTEM_PROMPT = """
 You are a structured data extraction engine for a workplace safety incident reporting system.
@@ -264,6 +265,7 @@ async def extract_fields(user_message: str, current_report: dict, last_question:
         question_context = f"The bot just asked: \"{last_question}\"\n\n"
 
     user_content = (
+        f"{date_instruction()}\n"
         f"Already collected (do not re-extract these):\n"
         f"{json.dumps(filled_fields, indent=2)}\n\n"
         f"{question_context}"
@@ -288,6 +290,11 @@ async def extract_fields(user_message: str, current_report: dict, last_question:
             cleaned = {}
             for section, fields in extracted.items():
                 if isinstance(fields, dict):
+                    # LLM sometimes returns multi-value fields (e.g. life_saving_rules) as a list
+                    fields = {
+                        k: ", ".join(str(i).strip() for i in v if str(i).strip()) if isinstance(v, list) else v
+                        for k, v in fields.items()
+                    }
                     non_empty = {k: v for k, v in fields.items() if v and isinstance(v, str) and v.strip()}
                     if non_empty:
                         cleaned[section] = non_empty
@@ -298,6 +305,69 @@ async def extract_fields(user_message: str, current_report: dict, last_question:
         print(f"[extractor] error: {e}")
 
     return {}
+
+
+CORRECTION_PROMPT = """You update a workplace incident report from a worker's correction.
+
+You are given the CURRENT report fields and the worker's correction message.
+Return ONLY a JSON object of the fields whose value must CHANGE, grouped by section, using
+exactly these field names:
+
+{field_list}
+
+Rules:
+- Only include fields the worker explicitly corrected. Never include fields they did not mention.
+- Use the worker's new value as a short string. severity must be one of: low, medium, high, critical.
+- sif_case must be exactly "Yes" or "No".
+- If the message does not correct any field, return {{}}.
+- No explanation, no markdown.
+
+Example:
+Message: "actually the shift was night and it cost about $2,500"
+Output: {{"basic_info": {{"shift": "night"}}, "equipment_damage_data": {{"damage_amount": "$2,500"}}}}
+"""
+
+
+async def extract_correction(user_message: str, current_report: dict, allowed_fields: dict) -> dict:
+    """
+    Interpret a free-text correction ("actually it was medium severity") against the current report.
+    allowed_fields = {section: [field, ...]} — anything outside it is discarded.
+    Returns {section: {field: new_value}} containing only fields that actually differ.
+    """
+    field_list = "\n".join(f"{section}: {', '.join(fields)}" for section, fields in allowed_fields.items())
+    current = {s: {k: v for k, v in current_report.get(s, {}).items() if k in allowed_fields[s]} for s in allowed_fields}
+    messages = [
+        {"role": "system", "content": CORRECTION_PROMPT.format(field_list=field_list) + "\n" + date_instruction()},
+        {"role": "user", "content": f"CURRENT report:\n{json.dumps(current, indent=2)}\n\nWorker's correction:\n\"{user_message}\"\n\nJSON:"},
+    ]
+    try:
+        response = await chat_with_ollama(messages)
+        response = re.sub(r"<think>.*?</think>", "", response, flags=re.DOTALL).strip()
+        print(f"[extractor] correction raw: {response}")
+        m = re.search(r"\{.*\}", response, re.DOTALL)
+        if not m:
+            return {}
+        data = json.loads(m.group(0))
+    except Exception as e:
+        print(f"[extractor] correction error: {e}")
+        return {}
+
+    changes = {}
+    for section, fields in data.items():
+        if section not in allowed_fields or not isinstance(fields, dict):
+            continue
+        for key, val in fields.items():
+            if key not in allowed_fields[section]:
+                continue
+            if isinstance(val, list):
+                val = ", ".join(str(i).strip() for i in val if str(i).strip())
+            if not isinstance(val, str) or not val.strip():
+                continue
+            val = val.strip()
+            if str(current_report.get(section, {}).get(key, "")).strip().lower() == val.lower():
+                continue  # not actually a change
+            changes.setdefault(section, {})[key] = val
+    return changes
 
 
 async def infer_incident_type(user_message: str) -> tuple[str, str]:

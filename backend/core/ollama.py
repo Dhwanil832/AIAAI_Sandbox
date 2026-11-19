@@ -13,10 +13,13 @@ async def chat_with_ollama(messages: list, model: str = None) -> str:
             "temperature": 0.1,
             "num_predict": 2048,
         },
-        "think": False
+        "think": False,
+        "keep_alive": "30m"  # keep the 9B model resident between turns/visitors
     }
 
-    async with httpx.AsyncClient(timeout=60.0) as client:
+    # Generous read timeout: first call after idle cold-loads the 9B model.
+    timeout = httpx.Timeout(300.0, connect=10.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
         response = await client.post(url, json=payload)
         response.raise_for_status()
         data = response.json()
@@ -65,7 +68,8 @@ async def chat_with_ollama_vision(messages: list, image_b64: str, image_type: st
             "temperature": 0.1,
             "num_predict": 2048,
         },
-        "think": False
+        "think": False,
+        "keep_alive": "30m"  # keep the 9B model resident between turns/visitors
     }
 
     async with httpx.AsyncClient(timeout=120.0) as client:
@@ -77,26 +81,11 @@ async def chat_with_ollama_vision(messages: list, image_b64: str, image_type: st
 
 async def reset_ollama_context(model: str = None) -> None:
     """
-    Wipes Ollama's KV cache for this model by sending keep_alive: 0.
-    Call this once at the start of each NEW session only.
-    Never call this when resuming an unfinished report.
+    Intentionally a no-op. Every call sends the full message list, so there is no server-side
+    conversation to reset; the old keep_alive=0 trick only unloaded the model, making each new
+    session pay a 30-60s cold load (close to the 60s request timeout).
     """
-    model = model or settings.OLLAMA_MODEL
-    url = f"{settings.OLLAMA_BASE_URL}/api/chat"
-
-    payload = {
-        "model": model,
-        "messages": [{"role": "user", "content": "reset"}],
-        "stream": False,
-        "keep_alive": 0
-    }
-
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            await client.post(url, json=payload)
-            print(f"[ollama] context reset for model: {model}")
-    except Exception as e:
-        print(f"[ollama] context reset failed: {e}")
+    return None
 
 
 async def check_ollama_connection() -> bool:
@@ -167,6 +156,7 @@ async def generate_summary(report: dict) -> str:
         "Your job is to write clear, factual incident summaries for safety records. "
         "Write in plain English. Use past tense. Be concise — 2 to 4 sentences maximum. "
         "Do not add information that is not in the provided fields. "
+        "SIF stands for Serious Injury or Fatality: write it as 'SIF case' or 'SIF potential' and never expand it any other way. "
         "Do not use bullet points. Do not include headers. Just write the narrative paragraph."
     )
 

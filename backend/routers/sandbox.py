@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 from database import get_db
 from core.dependencies import get_current_user
-from core.sandbox import get_sandbox_id, wipe_sandbox
+from core.sandbox import get_sandbox_id, wipe_sandbox, SANDBOX_ID_RE
 from models.user import User
 import json
 
@@ -38,9 +38,9 @@ async def cleanup_beacon(request: Request, db: Session = Depends(get_db)):
     except Exception:
         payload = {}
 
-    sandbox_id = payload.get("sandbox_id")
-    if not sandbox_id:
-        return {"message": "No sandbox_id provided"}
+    sandbox_id = payload.get("sandbox_id") if isinstance(payload, dict) else None
+    if not isinstance(sandbox_id, str) or not SANDBOX_ID_RE.match(sandbox_id):
+        return {"message": "No valid sandbox_id provided"}
 
     await wipe_sandbox(sandbox_id, db)
     return {"message": "Sandbox cleaned up"}

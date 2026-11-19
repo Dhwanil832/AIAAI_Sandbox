@@ -1,4 +1,14 @@
+import sys
 import asyncio
+
+# Windows consoles default to cp437/cp1252; a stray "→" or "—" in any print() would raise
+# UnicodeEncodeError inside request handlers (smart_intake's broad except turned that into
+# "I'm having trouble processing that"). Never let logging take a request down.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager

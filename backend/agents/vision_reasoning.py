@@ -3,7 +3,7 @@ import re
 from datetime import datetime
 from sqlalchemy.orm import Session
 from models.vision import VisionThread
-from models.notification import Notification
+from agents.notifier import notify_reporter_photo_request
 from core.ollama import chat_with_ollama
 
 # ── Incident types where images almost never add value ────────────────────────
@@ -63,20 +63,12 @@ async def run_vision_reasoning_gate(
         db.flush()  # get thread.id before creating notification
 
         # Create notification for the reporter
-        notification = Notification(
-            user_id=_get_reporter_user_id(report_id, db),
-            type="vision_image_request",
-            title="Photo requested for your report",
-            message=result.get("notification_message", ""),
-            metadata=json.dumps({
-                "report_id": report_id,
-                "thread_id": thread.id,
-                "what_to_capture": result.get("what_to_capture", [])
-            }),
-            is_read=False,
-            created_at=datetime.utcnow()
+        notify_reporter_photo_request(
+            report_id,
+            _get_reporter_user_id(report_id, db),
+            result.get("notification_message", ""),
+            db,
         )
-        db.add(notification)
         db.commit()
 
         print(f"[vision_reasoning] thread #{thread.id} created, notification sent for report #{report_id}")
